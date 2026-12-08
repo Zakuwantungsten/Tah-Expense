@@ -1302,6 +1302,7 @@ class CashierDashboard(QWidget):
             can_manage_uploads=False,
         )
         self._browser.go_to_date.connect(self._on_go_to_date)
+        self._browser.go_to_tx.connect(self._on_go_to_tx)
         self._browser.go_to_upload.connect(self._on_go_to_upload)
         self._stack.addWidget(self._mount_page("browse", self._browser))
 
@@ -1553,6 +1554,16 @@ class CashierDashboard(QWidget):
     def _on_go_to_date(self, d, term: str = "") -> None:
         self._on_nav("table")
         self._register.navigate_to_date(d, highlight_term=term, merged=True)
+
+    def _on_go_to_tx(self, d, term: str, tx_id: str, view: str) -> None:
+        """Browse row → its register day, on Merged (or Parked), that exact row."""
+        self._on_nav("table")
+        self._register.navigate_to_date(
+            d,
+            highlight_term=term,
+            highlight_tx_id=tx_id,
+            view_mode="parked" if view == "parked" else "merged",
+        )
 
     def _on_go_to_upload(self, upload_id: str, primary_date=None) -> None:
         self._on_nav("table")

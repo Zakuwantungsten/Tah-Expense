@@ -14,9 +14,10 @@ from typing import Dict, List, Optional, Sequence, Set
 
 import qtawesome as qta
 
-from PySide6.QtCore import Qt, QTimer, QSize, QDate, QEvent, Signal
+from PySide6.QtCore import Qt, QTimer, QSize, QDate, QEvent, QObject, Signal
 from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QComboBox,
     QDateEdit,
@@ -153,6 +154,29 @@ def _input_ss() -> str:
     )
 
 
+class _NoWheelUnlessFocused(QObject):
+    """Mouse wheel over a filter box must not change it unless it was clicked.
+
+    Qt combos / date edits change value on wheel even without focus, so a
+    scroll while crossing the filter bar flipped Month "All Months" → January
+    and reloaded January only.
+    """
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Wheel and not obj.hasFocus():
+            event.ignore()
+            return True
+        return False
+
+
+def _guard_filter_wheel(owner: QObject, *widgets: QWidget) -> None:
+    guard = _NoWheelUnlessFocused(owner)
+    owner._filter_wheel_guard = guard  # keep alive
+    for w in widgets:
+        w.setFocusPolicy(Qt.StrongFocus)  # wheel must not grab focus either
+        w.installEventFilter(guard)
+
+
 class _SourceMultiCombo(QComboBox):
     """Checkable source filter — pick one or many sources, or All Sources."""
 
@@ -189,6 +213,9 @@ class _SourceMultiCombo(QComboBox):
 
         self.lineEdit().installEventFilter(self)
         self.view().viewport().installEventFilter(self)
+        # Popup frame: the release of the click that opened it lands here.
+        self._swallow_open_release = False
+        self.view().parentWidget().installEventFilter(self)
         self._model.itemChanged.connect(self._on_item_changed)
         self._refresh_label()
 
@@ -196,6 +223,12 @@ class _SourceMultiCombo(QComboBox):
         # Keep the popup at least as wide as the combo for readable checkboxes.
         self.view().setMinimumWidth(max(self.width(), 200))
         self._popup_shown_at = monotonic()
+        # Opened from a mouse press (not Qt's own path), so Qt does not arm
+        # its "ignore the opening release" timer: a normal-speed click's
+        # release then closed the list at once. Ignore that one release.
+        self._swallow_open_release = bool(
+            QApplication.mouseButtons() & Qt.LeftButton
+        )
         super().showPopup()
 
     def hidePopup(self) -> None:
@@ -215,7 +248,23 @@ class _SourceMultiCombo(QComboBox):
         if obj is self.lineEdit() and event.type() == QEvent.MouseButtonPress:
             self.showPopup()
             return True
+        if obj is self.view().parentWidget():
+            if event.type() == QEvent.MouseButtonPress:
+                self._swallow_open_release = False
+            elif (
+                event.type() == QEvent.MouseButtonRelease
+                and self._swallow_open_release
+            ):
+                self._swallow_open_release = False
+                return True
+            return super().eventFilter(obj, event)
         if obj is self.view().viewport():
+            if event.type() == QEvent.MouseButtonRelease and self._swallow_open_release:
+                # Opening click released over the list: not a pick.
+                self._swallow_open_release = False
+                return True
+            if event.type() == QEvent.MouseButtonPress:
+                self._swallow_open_release = False
             # Swallow press so Qt does not select-and-close before we toggle.
             if event.type() == QEvent.MouseButtonPress:
                 index = self.view().indexAt(event.position().toPoint())
@@ -1016,6 +1065,11 @@ class TruckOverviewWidget(QWidget):
         self._to_date.dateChanged.connect(lambda _d: self._on_filter_changed())
         filter_row.addWidget(self._to_date)
         QWidget.setTabOrder(self._from_date, self._to_date)
+
+        _guard_filter_wheel(
+            self, self._source_cb, self._year_cb, self._month_cb,
+            self._from_date, self._to_date,
+        )
 
         # Default to fiscal year so loads stay bounded on large histories.
         if self._year > 0:

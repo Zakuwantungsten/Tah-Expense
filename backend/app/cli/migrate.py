@@ -166,6 +166,13 @@ async def create_indexes(db: Any) -> None:
         name="drafts_by_status",
         partialFilterExpression={"register_status": {"$in": ["draft", "parked"]}},
     )
+    # Master Expenses ledger: verified rows by date (newest first) — range
+    # scan + sort without a blocking in-memory sort (see MASTER_LEDGER_INDEX).
+    await db.transactions.create_index(
+        [("date", DESCENDING), ("created_at", DESCENDING)],
+        name="master_verified_date",
+        partialFilterExpression={"verified": True},
+    )
     await db.imported_feeds.create_index(
         [("skipped_row_id", ASCENDING)],
         name="uniq_feed_skipped_row_id",

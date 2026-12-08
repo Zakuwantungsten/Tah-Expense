@@ -185,6 +185,122 @@ async def test_parked_save_real_flow_keeps_and_saves_typed_my_rows(
     assert register._view_mode == "parked"
 
 
+def _make_saves_clear_grid(register, monkeypatch, saves: list) -> None:
+    """Fake save that, like a real one, leaves the saved surface clean."""
+
+    async def _clearing_save(*, parked_only: bool = False) -> bool:
+        saves.append(register._view_mode)
+        register._table.setRowCount(register._saved_count)
+        register._dirty_rows.clear()
+        register._local_parked = []
+        return True
+
+    monkeypatch.setattr(register, "_do_save", _clearing_save)
+
+
+@pytest.mark.asyncio
+async def test_change_date_save_from_parked_saves_whole_day(register, monkeypatch):
+    """Parked showing → pick another day → Save as Draft keeps My entries too."""
+    from datetime import timedelta
+
+    saves = _open_parked(register, monkeypatch, with_parked=True)
+    _make_saves_clear_grid(register, monkeypatch, saves)
+    leaves: list = []
+    monkeypatch.setattr(
+        register, "_leave_open_day", lambda d, keep_view=False: leaves.append(d)
+    )
+    monkeypatch.setattr(register, "_reset_parked_for_open_day", lambda: None)
+
+    await register._save_then_navigate(register._current_date + timedelta(days=1))
+    assert saves == ["parked", "my"]
+    assert leaves, "navigation should continue once the whole day is saved"
+
+
+@pytest.mark.asyncio
+async def test_logout_save_from_parked_saves_whole_day(register, monkeypatch):
+    """Logout / app exit → Save as Draft from Parked also saves My entries."""
+    saves = _open_parked(register, monkeypatch, with_parked=True)
+    monkeypatch.setattr(register, "_prompt_unsaved_work", lambda _m: "save")
+
+    assert await register.confirm_leave() is True
+    assert saves == ["parked", "my"]
+
+
+def _open_skipped(register, monkeypatch) -> list:
+    """My has a typed row, Skipped has one local row; Skipped is showing."""
+    from tahmeed.ui.cashier.register_delegates import COL_DESC, COL_TRUCK, COL_TZS
+
+    register._table.blockSignals(True)
+    try:
+        register._put(0, COL_DESC, "MY ROW")
+        register._put(0, COL_TZS, "1,000.00")
+        register._put(0, COL_TRUCK, "YARD")
+    finally:
+        register._table.blockSignals(False)
+    register._local_skipped = [{
+        "client_row_id": "skip-1",
+        "cells": {"1": "SKIP ME", "5": "500"},
+        "pending_meta": {"skipped": True, "client_row_id": "skip-1"},
+    }]
+    register._day_tx_stale = False
+    register._day_tx_cache = []
+    register._day_tx_cache_key = register._make_day_cache_key(
+        register._current_date, merged=False, upload_id=""
+    )
+
+    async def _no_load(_d):
+        return None
+
+    monkeypatch.setattr(register, "_load_date", _no_load)
+    register.set_view_mode("skipped")
+    assert register._skipped_mode
+
+    saves: list = []
+
+    async def _fake_save(*, parked_only: bool = False) -> bool:
+        saves.append(register._view_mode)
+        return True
+
+    monkeypatch.setattr(register, "_do_save", _fake_save)
+    return saves
+
+
+def test_skipped_tab_sees_hidden_my_entries_as_unsaved(register, monkeypatch):
+    _open_skipped(register, monkeypatch)
+    assert register._my_entries_unsaved()
+    assert register.has_unsaved_work()
+
+
+@pytest.mark.asyncio
+async def test_skipped_save_saves_my_and_keeps_skipped_local(register, monkeypatch):
+    """Save from Skipped: My goes to the server, Skipped rows stay on device."""
+    saves = _open_skipped(register, monkeypatch)
+
+    assert await register._save_whole_day() is True
+    # Saved from My only — Skipped rows are never sent as drafts.
+    assert saves == ["my"]
+    assert [e["client_row_id"] for e in register._local_skipped] == ["skip-1"]
+    assert register._view_mode == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_change_date_save_from_skipped_saves_whole_day(register, monkeypatch):
+    from datetime import timedelta
+
+    saves = _open_skipped(register, monkeypatch)
+    _make_saves_clear_grid(register, monkeypatch, saves)
+    leaves: list = []
+    monkeypatch.setattr(
+        register, "_leave_open_day", lambda d, keep_view=False: leaves.append(d)
+    )
+    monkeypatch.setattr(register, "_reset_parked_for_open_day", lambda: None)
+
+    await register._save_then_navigate(register._current_date + timedelta(days=1))
+    assert saves == ["my"]
+    assert [e["client_row_id"] for e in register._local_skipped] == ["skip-1"]
+    assert leaves
+
+
 def test_my_disk_rows_survive_parked_draft_rewrite(register):
     from tahmeed.services.register_draft_service import (
         build_draft_payload,

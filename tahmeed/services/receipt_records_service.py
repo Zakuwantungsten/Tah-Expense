@@ -122,45 +122,30 @@ async def trash_record_files(file_ids: list[str]) -> dict[str, Any]:
     return await trash_receipt_files(file_ids)
 
 
-# Bounded parallel POSTs — enough to saturate typical WAN, low enough to
-# avoid flooding the API / connection pool on large Covernote batches.
+# Bounded parallel POSTs for the old-server multipart fallback.
 UPLOAD_CONCURRENCY = 6
+# Staged files are filed in groups so each finalize request stays well
+# inside Cloudflare's ~100 s response window.
+FINALIZE_MAX_FILES = 25
+FINALIZE_MAX_BYTES = 256 * 1024 * 1024
 
 
-def format_upload_mib(n_bytes: int) -> str:
-    """Human size for upload progress (MiB, one decimal)."""
-    mb = max(0, int(n_bytes)) / (1024 * 1024)
-    if mb >= 100:
-        return f"{mb:.0f} MB"
-    return f"{mb:.1f} MB"
-
-
-def format_records_upload_progress(
-    files_done: int,
-    files_total: int,
-    bytes_done: int,
-    bytes_total: int,
-    filename: str = "",
-    *,
-    suffix: str = "",
-) -> str:
-    """Two-line progress: files + MB transferred (and remaining)."""
-    done_b = max(0, int(bytes_done))
-    total_b = max(0, int(bytes_total))
-    left_b = max(0, total_b - done_b)
-    mb_line = (
-        f"{format_upload_mib(done_b)} of {format_upload_mib(total_b)}"
-        f" · {format_upload_mib(left_b)} left"
-    )
-    if files_done >= files_total and files_total > 0:
-        head = f"Finishing {files_done}/{files_total} files"
-    elif filename:
-        head = f"Files {files_done}/{files_total} · {filename}"
-    else:
-        head = f"Files {files_done}/{files_total}"
-    if suffix:
-        return f"{head}\n{mb_line}\n{suffix}"
-    return f"{head}\n{mb_line}"
+def _finalize_groups(upload_ids: list[str], sizes: list[int]) -> list[list[str]]:
+    groups: list[list[str]] = []
+    current: list[str] = []
+    current_bytes = 0
+    for uid, size in zip(upload_ids, sizes):
+        if current and (
+            len(current) >= FINALIZE_MAX_FILES
+            or current_bytes + size > FINALIZE_MAX_BYTES
+        ):
+            groups.append(current)
+            current, current_bytes = [], 0
+        current.append(uid)
+        current_bytes += size
+    if current:
+        groups.append(current)
+    return groups
 
 
 async def upload_record_file(
@@ -172,7 +157,7 @@ async def upload_record_file(
     note: str = "",
     file_date: str = "",
 ) -> dict[str, Any]:
-    """Upload a single file into a Records destination."""
+    """Upload a single file into a Records destination (multipart)."""
     import mimetypes
     from pathlib import Path
 
@@ -205,14 +190,125 @@ async def upload_record_files(
     file_date: str = "",
     on_progress: Any | None = None,
     should_cancel: Any | None = None,
+) -> dict[str, Any]:
+    """Parallel chunked Records upload with live progress + all-or-nothing rollback.
+
+    ``on_progress(TransferSnapshot)`` gets bytes sent, speed and ETA while
+    chunks are on the wire. ``should_cancel()`` returning True aborts in-flight
+    work and discards anything already staged or saved. No per-file size cap.
+    """
+    import httpx
+
+    from pathlib import Path
+
+    from tahmeed.services.chunked_transfer import (
+        TransferProgress,
+        stage_files,
+        staged_form,
+    )
+
+    readable = [str(p) for p in paths if Path(p).is_file()]
+    if not readable:
+        raise ValueError("No readable files selected")
+    sizes = [Path(p).stat().st_size for p in readable]
+    bytes_total = int(sum(sizes))
+    progress = TransferProgress(
+        bytes_total=bytes_total, files_total=len(readable), on_progress=on_progress
+    )
+    progress.emit(force=True)
+
+    def _cancelled() -> bool:
+        return bool(should_cancel is not None and should_cancel())
+
+    upload_ids, uploader = await stage_files(
+        readable, progress=progress, should_cancel=should_cancel
+    )
+    if upload_ids is None:
+        return await _upload_record_files_multipart(
+            readable,
+            kind=kind,
+            ref_key=ref_key,
+            folder_id=folder_id,
+            note=note,
+            file_date=file_date,
+            progress=progress,
+            should_cancel=should_cancel,
+        )
+
+    groups = _finalize_groups(upload_ids, sizes)
+    saved_ids: list[str] = []
+    saved_files: list[dict[str, Any]] = []
+    destination: dict[str, Any] = {}
+    filed = (file_date or "").strip()
+    note_clean = (note or "").strip()
+    note_file: dict[str, Any] | None = None
+    committed = False
+    progress.set_phase("finishing")
+    try:
+        for index, group in enumerate(groups):
+            if _cancelled():
+                raise InterruptedError("Upload cancelled")
+            last = index == len(groups) - 1
+            result = await api_client.request(
+                "POST",
+                "v1/receipts/records/upload",
+                data={
+                    "kind": kind,
+                    "ref_key": ref_key or "",
+                    "folder_id": folder_id or "",
+                    # Note only with the last group: a mid-batch failure never
+                    # leaves a note without its companions.
+                    "note": note_clean if last else "",
+                    "file_date": filed,
+                    "upload_ids": staged_form(group),
+                },
+                timeout=httpx.Timeout(600.0, connect=10.0),
+            )
+            destination = dict(result.get("destination") or destination)
+            filed = str(result.get("file_date") or filed)
+            if result.get("note_file"):
+                note_file = dict(result["note_file"])
+            for meta in result.get("files") or []:
+                saved_files.append(meta)
+                fid = str(meta.get("id") or "").strip()
+                if fid:
+                    saved_ids.append(fid)
+        committed = True
+    finally:
+        if not committed:
+            await uploader.discard_all()
+            if saved_ids:
+                try:
+                    await discard_record_upload_batch(saved_ids)
+                except Exception:
+                    pass
+    progress.set_phase("done")
+    return {
+        "files": saved_files,
+        "total": len(saved_files),
+        "destination": destination,
+        "file_date": filed,
+        "note_file": note_file,
+        "atomic": True,
+        "bytes_total": bytes_total,
+    }
+
+
+async def _upload_record_files_multipart(
+    paths: list[str],
+    *,
+    kind: str,
+    ref_key: str = "",
+    folder_id: str = "",
+    note: str = "",
+    file_date: str = "",
+    progress: Any | None = None,
+    should_cancel: Any | None = None,
     concurrency: int = UPLOAD_CONCURRENCY,
 ) -> dict[str, Any]:
-    """Concurrent multi-file Records upload with progress + all-or-nothing rollback.
+    """Old-server fallback: one multipart POST per file (whole-file progress).
 
-    ``on_progress(files_done, files_total, bytes_done, bytes_total, filename)``
-    is called at start (0/0), after each completed file, and once at the end
-    with ``files_done == files_total``. ``should_cancel()`` returning True
-    aborts in-flight work and discards any files already saved.
+    All-or-nothing: on failure / cancel any files already saved are discarded.
     """
     import asyncio
     from pathlib import Path
@@ -241,8 +337,10 @@ async def upload_record_files(
     abort_exc: BaseException | None = None
 
     def _emit(filename: str = "") -> None:
-        if on_progress is not None:
-            on_progress(files_done, total, bytes_done, bytes_total, filename)
+        if progress is not None:
+            progress.add_bytes(bytes_done - progress.bytes_done, current=filename)
+            progress.files_done = files_done
+            progress.emit(force=True)
 
     def _ingest(index: int, result: dict[str, Any]) -> None:
         nonlocal destination, filed, note_file
@@ -336,7 +434,7 @@ async def upload_record_files(
             await _one(late_index, readable[late_index], attach_note=note_clean)
 
         saved_files = [meta for batch in slot_files for meta in batch]
-        if on_progress is not None:
+        if progress is not None:
             files_done = total
             bytes_done = bytes_total
             _emit("")
@@ -474,7 +572,8 @@ async def export_records_zip_fast(
     """IDM-style pack with dynamic paging — no hard file-count ceiling.
 
     Lists in pages of ``batch_size``, downloads each page with N parallel
-    connections, appends into one ZIP, then fetches the next page until empty.
+    connections (large files split into parallel ``Range`` segments), appends
+    into one ZIP, then fetches the next page until empty.
 
     ``on_progress(files_done, files_total, bytes_done, bytes_total, phase, detail)``
     ``files_total`` grows as pages arrive (``0`` means still discovering).
@@ -485,7 +584,7 @@ async def export_records_zip_fast(
     import zipfile
     from pathlib import Path
 
-    import httpx
+    from tahmeed.services.chunked_transfer import download_segmented
 
     def _emit(
         files_done: int,
@@ -522,6 +621,9 @@ async def export_records_zip_fast(
 
     page = max(50, min(int(batch_size or PACK_BATCH_SIZE), 2000))
     workers = max(1, int(concurrency or PACK_DOWNLOAD_CONCURRENCY))
+    # One connection budget shared by every Range segment of every file:
+    # many small files and one huge file both keep all connections busy.
+    segment_sem = asyncio.Semaphore(workers)
     out = Path(dest_zip)
     if out.suffix.lower() != ".zip":
         out = out.with_suffix(".zip")
@@ -621,15 +723,34 @@ async def export_records_zip_fast(
                             tmp_dir
                             / f"{batch_index:04d}_{index:05d}_{Path(name).name}"
                         )
-                        try:
-                            response = await api_client.request_response(
-                                "GET",
-                                f"v1/receipts/files/{fid}/open",
-                                timeout=httpx.Timeout(180.0, connect=5.0),
+                        counted = 0
+
+                        def _on_bytes(n: int, _name: str = name) -> None:
+                            nonlocal bytes_done, counted
+                            counted += n
+                            bytes_done += n
+                            _emit(
+                                files_done,
+                                known_total,
+                                bytes_done,
+                                max(bytes_total, bytes_done),
+                                "downloading",
+                                f"Batch {batch_index} · {batch_done}/{_batch_len} · {_name}",
                             )
-                            dest.write_bytes(response.content)
-                            got = len(response.content)
+
+                        try:
+                            body, _hdr = await download_segmented(
+                                f"v1/receipts/files/{fid}/open",
+                                on_bytes=_on_bytes,
+                                should_cancel=should_cancel,
+                                semaphore=segment_sem,
+                            )
+                            await asyncio.to_thread(dest.write_bytes, body)
+                            got = len(body)
+                        except InterruptedError:
+                            raise
                         except Exception:
+                            bytes_done -= counted
                             async with lock:
                                 missing += 1
                                 files_done += 1
@@ -653,7 +774,8 @@ async def export_records_zip_fast(
                             slots[index] = (dest, name)
                             files_done += 1
                             batch_done += 1
-                            bytes_done += got
+                            # Bytes were counted live per segment; fix any drift.
+                            bytes_done += got - counted
                             _emit(
                                 files_done,
                                 known_total,

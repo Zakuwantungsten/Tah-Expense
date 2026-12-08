@@ -1090,6 +1090,7 @@ class ItemQuickReportView(QWidget):
 
             def _write(progress_cb) -> None:
                 from openpyxl.styles import Font, PatternFill, Alignment
+                from openpyxl.utils import get_column_letter
 
                 wb = openpyxl.Workbook()
                 ws = wb.active
@@ -1183,7 +1184,7 @@ class ItemQuickReportView(QWidget):
 
                 widths = [6, 12, 14, 34, 12, 20, 16, 15, 12, 13, 13, 12, 12]
                 for idx, w in enumerate(widths, 1):
-                    ws.column_dimensions[ws.cell(1, idx).column_letter].width = w
+                    ws.column_dimensions[get_column_letter(idx)].width = w
                 ws.freeze_panes = ws.cell(hdr_row + 1, 1)
                 if progress_cb:
                     progress_cb(total, "Saving file")

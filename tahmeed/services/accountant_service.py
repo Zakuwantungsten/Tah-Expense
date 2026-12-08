@@ -238,6 +238,21 @@ def _inbox_params(
     return params
 
 
+def encode_multi_filter(values: Sequence[str]) -> str:
+    """Toolbar multi-select → ``truck`` / ``category`` query value.
+
+    One value stays a plain string (works with every API version); several are
+    sent as a JSON list, which the API expands to ``$in``.
+    """
+    vals = [str(v).strip() for v in (values or []) if str(v).strip()]
+    vals = list(dict.fromkeys(vals))
+    if not vals:
+        return ""
+    if len(vals) == 1:
+        return vals[0]
+    return json.dumps(vals)
+
+
 def _master_params(
     *,
     year: Optional[int] = None,
@@ -3142,8 +3157,13 @@ async def get_master_page(
     sort_asc: bool = False,
     limit: int = 50,
     skip: int = 0,
+    include_total: bool = True,
 ) -> MasterPage:
-    """Fetch one Master page with real total + cashier names (one HTTP call)."""
+    """Fetch one Master page with real total + cashier names (one HTTP call).
+
+    ``include_total=False`` (scroll pages) skips the server-side count; the
+    returned ``total`` is then -1 and callers keep the total they already have.
+    """
     params = _master_params(
         year=year,
         month=month,
@@ -3160,6 +3180,8 @@ async def get_master_page(
         limit=limit,
         skip=skip,
     )
+    if not include_total:
+        params["include_total"] = "false"
     payload = await api_client.request(
         "GET", "v1/accountant/master", params=params
     )
@@ -3167,13 +3189,18 @@ async def get_master_page(
     # New API embeds cashier_names + real total. Old API only had page-length
     # total and no names — fall back so mixed desktop/API deploys still work.
     if "cashier_names" in payload:
-        total = int(payload.get("total") or 0)
+        if include_total or "total" in payload:
+            total = int(payload.get("total") or 0)
+        else:
+            total = -1
         names = _master_cashier_names_from_payload(
             payload.get("cashier_names") or {}, items,
         )
     else:
         cashier_ids = [tx.cashier_id for tx in items if tx.cashier_id]
         names = await get_cashier_names(cashier_ids) if cashier_ids else {}
+        if not include_total:
+            return MasterPage(items=items, total=-1, cashier_names=names)
         total = await count_master_transactions(
             year=year,
             month=month,

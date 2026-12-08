@@ -197,13 +197,241 @@ def merge_and_clauses(query: dict[str, Any], and_clauses: list) -> dict[str, Any
     return out
 
 
+# ── Master grid: ▾ values and filters must match what the cell displays ──────
+# Mirrors tahmeed/ui/accountant/master_ledger_table.py (_fill_row,
+# _amount_cells / Transaction.money_parts, _normalize_receipt, _RECEIPT_MAP).
+
+_TZS_CODES_UPPER = frozenset({"TZS", "TSH", "TZ"})
+
+# Receipt cell labels (client _RECEIPT_MAP) and the raw statuses behind them.
+_RCPT_NO_RECEIPT_RE = r"^\s*(no[ _]receipt|no|n/a|none)\s*$"
+_RCPT_RECEIPT_RE = r"^\s*(receipt|required|needs[ _]receipt|yes|1)\s*$"
+_RCPT_RECEIVED_RE = r"(received|^\s*rcvd\s*$|^\s*have[ _]receipt\s*$)"
+_RCPT_MISSING_RE = r"^\s*missing\s*$"
+
+
+def master_receipt_label(status: Any) -> str:
+    """Receipt label exactly as the Master grid shows it."""
+    s = str(status or "pending").strip().lower().replace(" ", "_")
+    if s in ("no_receipt", "no", "n/a", "none"):
+        return "No Receipt"
+    if s in ("receipt", "required", "needs_receipt", "yes", "1"):
+        return "Receipt"
+    if s == "received" or "received" in s or s in ("rcvd", "have_receipt"):
+        return "Received"
+    if s == "missing":
+        return "Missing"
+    return "Pending"
+
+
+def _rx(pattern: str) -> dict[str, Any]:
+    return {"$regex": pattern, "$options": "i"}
+
+
+def master_receipt_label_clause(labels: Sequence[str]) -> dict[str, Any] | None:
+    """Rows whose receipt cell shows one of *labels*."""
+    known = {
+        "no receipt": {"receipt_status": _rx(_RCPT_NO_RECEIPT_RE)},
+        "receipt": {"receipt_status": _rx(_RCPT_RECEIPT_RE)},
+        "received": {"receipt_status": _rx(_RCPT_RECEIVED_RE)},
+        "missing": {"receipt_status": _rx(_RCPT_MISSING_RE)},
+    }
+    ors: list = []
+    for raw in labels:
+        key = (raw or "").strip().lower().replace("_", " ")
+        if key == "pending":
+            # Anything the grid does not map to another label (incl. empty).
+            ors.append({"$nor": list(known.values())})
+        elif key in known:
+            ors.append(known[key])
+    if not ors:
+        return None
+    return ors[0] if len(ors) == 1 else {"$or": ors}
+
+
+def master_amount_labels(
+    currency: Any, amount: Any, amount_usd: Any
+) -> tuple[str, str]:
+    """(TZS cell, USD cell) text — same rules as the grid's _amount_cells."""
+    cur = str(currency or "TZS").upper()
+    try:
+        amt = float(amount or 0.0)
+    except (TypeError, ValueError):
+        amt = 0.0
+    if amount_usd is not None:
+        try:
+            usd = float(amount_usd or 0.0)
+        except (TypeError, ValueError):
+            usd = 0.0
+        tzs = 0.0 if (cur == "USD" and abs(amt - usd) < 1e-9) else amt
+    elif cur == "USD":
+        tzs, usd = 0.0, amt
+    else:
+        tzs, usd = amt, 0.0
+    if cur not in _TZS_CODES_UPPER and cur != "USD" and amount_usd is None:
+        return f"{cur} {amt:,.2f}", ""
+    tzs_txt = f"{tzs:,.0f}" if tzs else ""
+    usd_txt = f"{usd:,.2f}" if usd else ""
+    return tzs_txt, usd_txt
+
+
+def _amount_window(value: float, decimals: int) -> dict[str, float]:
+    # Display rounds to *decimals*; match everything that rounds to *value*.
+    half = 0.5 * (10 ** -decimals)
+    return {"$gte": value - half - 1e-9, "$lte": value + half + 1e-9}
+
+
+def _split_currency_label(text: str) -> tuple[str | None, float | None]:
+    """'ZMW 1,234.00' → ('ZMW', 1234.0); '150,000' → (None, 150000.0)."""
+    t = (text or "").strip()
+    m = re.match(r"^([A-Za-z]{2,4})\s+(.+)$", t)
+    if m:
+        return m.group(1).upper(), parse_master_filter_amount(m.group(2))
+    return None, parse_master_filter_amount(t)
+
+
+def master_tzs_label_clause(labels: Sequence[str]) -> dict[str, Any] | None:
+    """Rows whose TZS cell shows one of *labels*."""
+    ors: list = []
+    plain: list = []
+    for raw in labels:
+        cur, amt = _split_currency_label(raw)
+        if amt is None:
+            continue
+        if cur and cur not in _TZS_CODES_UPPER:
+            # Other-currency rows render as 'ZMW 1,234.00' in the TZS column.
+            ors.append({
+                "currency": {"$regex": f"^{re.escape(cur)}$", "$options": "i"},
+                "amount_usd": None,
+                "amount": _amount_window(amt, 2),
+            })
+        else:
+            plain.append(amt)
+    if plain:
+        ors.append({
+            "$and": [
+                {"$or": [{"amount": _amount_window(a, 0)} for a in plain]},
+                {"$or": [
+                    # TZS-family or no currency (grid defaults to TZS) …
+                    {"currency": {"$in": [None, ""]}},
+                    {"currency": _rx(r"^(tzs|tsh|tz)$")},
+                    # … any non-USD row carrying amount_usd (amount shown in TZS) …
+                    {
+                        "amount_usd": {"$ne": None},
+                        "currency": {"$not": re.compile(r"^usd$", re.I)},
+                    },
+                    # … or a USD row whose amount differs from amount_usd.
+                    {
+                        "amount_usd": {"$ne": None},
+                        "$expr": {"$ne": ["$amount", "$amount_usd"]},
+                    },
+                ]},
+            ]
+        })
+    if not ors:
+        return None
+    return ors[0] if len(ors) == 1 else {"$or": ors}
+
+
+def master_usd_label_clause(labels: Sequence[str]) -> dict[str, Any] | None:
+    """Rows whose USD cell shows one of *labels* (amount_usd, else USD amount)."""
+    amounts = [
+        a for a in (parse_master_filter_amount(v) for v in labels) if a is not None
+    ]
+    if not amounts:
+        return None
+    ors: list = []
+    for a in amounts:
+        win = _amount_window(a, 2)
+        ors.append({"amount_usd": win})
+        ors.append({"amount_usd": None, "currency": _rx(r"^usd$"), "amount": win})
+    return {"$or": ors}
+
+
+def master_item_label_clause(labels: Sequence[str]) -> dict[str, Any] | None:
+    """ITEM cell = ``item`` or, when empty, ``category_name``."""
+    vals = list(dict.fromkeys(v for v in labels if v and v != "—"))
+    if not vals:
+        return None
+    return {
+        "$or": [
+            {"item": {"$in": vals}},
+            {
+                "item": {"$in": [None, ""]},
+                "category_name": {"$in": vals},
+            },
+        ]
+    }
+
+
+def master_ref_float_label_clause(labels: Sequence[str]) -> dict[str, Any] | None:
+    """REF_FLOAT cell = upper(ref_float), else 'REFUND TO FLOAT' when notes_flag."""
+    ors: list = []
+    for v in labels:
+        text = (v or "").strip()
+        if not text:
+            continue
+        ors.append({"ref_float": _rx(rf"^\s*{re.escape(text)}\s*$")})
+        if text.upper() == "REFUND TO FLOAT":
+            ors.append({
+                "notes_flag": True,
+                "$or": [
+                    {"ref_float": None},
+                    {"ref_float": _rx(r"^\s*$")},
+                ],
+            })
+    if not ors:
+        return None
+    return {"$or": ors}
+
+
+_MASTER_TEXT_FIELDS = frozenset(
+    {"description", "truck_number", "memo", "ownership", "approver"}
+)
+
+
+def _append_master_display_filter(
+    and_clauses: list, field: str, vals: list[str]
+) -> bool:
+    """Master grid display-exact clause. False → caller uses legacy rules."""
+    clause: dict[str, Any] | None
+    if field == "tzs":
+        clause = master_tzs_label_clause(vals)
+    elif field == "usd":
+        clause = master_usd_label_clause(vals)
+    elif field == "item":
+        clause = master_item_label_clause(vals)
+    elif field == "receipt_status":
+        clause = master_receipt_label_clause(vals)
+    elif field == "ref_float":
+        clause = master_ref_float_label_clause(vals)
+    elif field in _MASTER_TEXT_FIELDS:
+        # ▾ values come from DB distinct → exact $in (indexable, one clause
+        # instead of one case-insensitive regex per ticked value).
+        clause = {field: {"$in": list(dict.fromkeys(vals))}}
+    else:
+        return False
+    if clause:
+        and_clauses.append(clause)
+    else:
+        # Ticked values that cannot match anything → no rows, never "all rows".
+        and_clauses.append({"_id": {"$in": []}})
+    return True
+
+
 def append_master_column_filters(
     and_clauses: list,
     column_filters: dict[str, Sequence[str]] | None,
     *,
     year: int,
     cashier_ids: Sequence[ObjectId] | None = None,
+    master_display: bool = False,
 ) -> None:
+    """Append Excel ▾ clauses.
+
+    ``master_display=True`` (Master Expenses grid) matches exactly what each
+    cell shows; reports keep their own legacy matching.
+    """
     if not column_filters:
         return
     for field, raw_vals in column_filters.items():
@@ -211,6 +439,8 @@ def append_master_column_filters(
             continue
         vals = [v for v in normalize_multi_filter(raw_vals) if v != "—"]
         if not vals:
+            continue
+        if master_display and _append_master_display_filter(and_clauses, field, vals):
             continue
         if field == "date":
             day_ors: list = []
@@ -345,6 +575,26 @@ def master_search_clause(search: str) -> dict[str, Any] | None:
     }
 
 
+def parse_multi_param(raw: str | None) -> list[str]:
+    """Toolbar ``truck`` / ``category`` value: plain string or JSON list.
+
+    A plain value (old clients, single pick) is one item; ``["a","b"]``
+    (desktop multi-select) is several. Blank / invalid entries are dropped.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, list):
+            out = [str(v).strip() for v in data if str(v).strip()]
+            return list(dict.fromkeys(out))
+    return [text]
+
+
 def build_master_query(
     *,
     year: int | None,
@@ -382,13 +632,20 @@ def build_master_query(
                 },
             }
         )
-    if truck.strip():
-        query["truck_number"] = truck.strip()
-    if category.strip():
+    trucks = parse_multi_param(truck)
+    if len(trucks) == 1:
+        query["truck_number"] = trucks[0]
+    elif trucks:
+        query["truck_number"] = {"$in": trucks}
+    categories = parse_multi_param(category)
+    if len(categories) == 1:
         query["category_name"] = {
-            "$regex": f"^{re.escape(category.strip())}$",
+            "$regex": f"^{re.escape(categories[0])}$",
             "$options": "i",
         }
+    elif categories:
+        # Multi-select values come from the DB distinct list → exact $in.
+        query["category_name"] = {"$in": categories}
     if receipt.strip() and receipt != "all":
         r = receipt.strip()
         if r == "missing":
@@ -401,6 +658,7 @@ def build_master_query(
         column_filters,
         year=_year,
         cashier_ids=cashier_ids,
+        master_display=True,
     )
     return merge_and_clauses(query, and_clauses)
 

@@ -1149,6 +1149,7 @@ class DailyRegister(QWidget):
         self._column_filters_enabled: bool = True
         self._search_text: str    = ""
         self._pending_highlight: str = ""  # set by navigate_to_date; consumed in _populate
+        self._pending_highlight_tx_id: str = ""  # exact Browse row; beats text match
         self._load_upload_id: str = ""     # one-shot: load this Excel batch instead of a day
         # When True, skip local draft restore (used while staging a daily import).
         self._skip_draft_restore: bool = False
@@ -1218,6 +1219,8 @@ class DailyRegister(QWidget):
         # Phase 4/C — local outbox drain (reconnect + async online Save).
         self._outbox_drain_in_flight = False
         self._outbox_cancel_requested = False
+        # client_row_id → cell texts sent by the running drain (in-flight edits).
+        self._outbox_sent_texts: dict[str, dict[int, str]] = {}
         self._load_in_flight = False
         self._reload_after_drain = False
         self._outbox_backoff_attempt = 0
@@ -1553,6 +1556,14 @@ class DailyRegister(QWidget):
         """Bind My/Parked/Merged flags + surface before a date load."""
         if view_mode not in ("my", "parked", "merged"):
             return
+        if self._skipped_mode:
+            # Leaving Skipped: keep its local rows, and drop the flag so the
+            # target view is not painted empty (Skipped shows no server rows).
+            # Same clean-up as _ensure_my_surface_active's Skipped branch.
+            if self._table is self._skipped_table:
+                self._local_skipped = self._table_skipped_entries()
+            self._clear_my_session()
+            self._skipped_mode = False
         self._view_mode = view_mode
         self._merged_mode = view_mode == "merged"
         self._parked_mode = view_mode == "parked"
@@ -1562,7 +1573,14 @@ class DailyRegister(QWidget):
             self._activate_table_surface(self._parked_table)
             self._reset_parked_surface_maps()
             # Never show the last day's parked rows while the new day loads.
-            self._populate([])
+            # The blank paint must not consume a pending Browse highlight.
+            term, tx_id = self._pending_highlight, self._pending_highlight_tx_id
+            self._pending_highlight = self._pending_highlight_tx_id = ""
+            try:
+                self._populate([])
+            finally:
+                self._pending_highlight = term
+                self._pending_highlight_tx_id = tx_id
             self._draft_restore_policy = "off"
         elif view_mode == "merged" and self._merged_table is not None:
             self._activate_table_surface(self._merged_table)
@@ -1580,11 +1598,14 @@ class DailyRegister(QWidget):
         merged: bool | None = None,
         view_mode: str | None = None,
         announce_parked: bool = False,
+        highlight_tx_id: str = "",
     ) -> bool:
         """Called by dashboard when TransactionBrowser 'Go To' is used.
 
         highlight_term — if provided, the register scrolls to the first row
         containing this text after the date loads and briefly flashes it.
+        highlight_tx_id — select that exact saved row instead (Browse row
+        double-click); falls back to ``highlight_term`` when it is not shown.
         merged=True shows every cashier's rows (Browse is a merged view).
         view_mode — optional ``my`` / ``parked`` / ``merged`` applied before load
         (e.g. Trash restore of parked rows).
@@ -1597,10 +1618,12 @@ class DailyRegister(QWidget):
             return False
 
         self._announce_parked_on_load = bool(announce_parked)
+        highlight_tx_id = str(highlight_tx_id or "").strip()
 
         # Blank New table → user picked a Reconciled Date.
         if self._current_date is None:
             self._pending_highlight = highlight_term
+            self._pending_highlight_tx_id = highlight_tx_id
             self._commit_open_editor()
             if merged is True:
                 self._apply_navigate_view_mode("merged")
@@ -1625,6 +1648,7 @@ class DailyRegister(QWidget):
         if (
             d == self._current_date
             and not highlight_term
+            and not highlight_tx_id
             and not getattr(self, "_load_upload_id", "")
             and merged is not True
             and view_mode is None
@@ -1634,12 +1658,14 @@ class DailyRegister(QWidget):
             d == self._current_date
             and view_mode in ("my", "parked", "merged")
             and not highlight_term
+            and not highlight_tx_id
             and not getattr(self, "_load_upload_id", "")
         ):
             # Same day, just flip the surface (Trash restore on open day).
             self.set_view_mode(view_mode)
             return True
         self._pending_highlight = highlight_term
+        self._pending_highlight_tx_id = highlight_tx_id
         self._commit_open_editor()
         if self.has_unsaved_work():
             self._flush_local_draft()
@@ -1649,10 +1675,18 @@ class DailyRegister(QWidget):
             )
             if choice == "cancel":
                 self._pending_highlight = ""
+                self._pending_highlight_tx_id = ""
                 self._load_upload_id = ""
                 return False
             if choice == "save":
-                asyncio.ensure_future(self._save_then_navigate(d))
+                target_view = (
+                    "merged" if merged is True
+                    else view_mode if view_mode in ("my", "parked", "merged")
+                    else None
+                )
+                asyncio.ensure_future(
+                    self._save_then_navigate(d, view_mode=target_view)
+                )
                 return True
             # Discard → clear local recovery draft for this date, then leave.
             self._clear_local_draft()
@@ -1724,14 +1758,23 @@ class DailyRegister(QWidget):
         self._load_local_parked_from_disk()
         self._emit_parked_count()
 
-    async def _save_then_navigate(self, d: date) -> None:
-        ok = await self._do_save()
+    async def _save_then_navigate(
+        self, d: date, *, view_mode: str | None = None
+    ) -> None:
+        # The save's own reload must not consume the Browse highlight meant
+        # for the target day — hold it until the save is done.
+        term, tx_id = self._pending_highlight, self._pending_highlight_tx_id
+        self._pending_highlight = self._pending_highlight_tx_id = ""
+        # Whole day — not just the sub-tab showing (Parked/Skipped hide My).
+        ok = await self._save_whole_day(return_to_parked=False)
         if not ok or self.has_unsaved_work():
-            self._pending_highlight = ""
             self._load_upload_id = ""
             return
+        self._pending_highlight, self._pending_highlight_tx_id = term, tx_id
         day_changed = d != self._current_date
-        self._leave_open_day(d, keep_view=False)
+        self._leave_open_day(d, keep_view=view_mode is not None)
+        if view_mode is not None:
+            self._apply_navigate_view_mode(view_mode)
         self._current_date = d
         if day_changed:
             self._reset_parked_for_open_day()
@@ -4177,7 +4220,7 @@ class DailyRegister(QWidget):
             )
             if resp != QMessageBox.Yes:
                 return
-            if not await self._do_save():
+            if not await self._save_whole_day(return_to_parked=False):
                 return
         d = self._current_date
         label = d.strftime("%d %b %Y")
@@ -4496,11 +4539,15 @@ class DailyRegister(QWidget):
         self._sync_header_cheque_from_grid()
         self._emit_active_cheque()
 
-        if self._pending_highlight:
+        if self._pending_highlight or self._pending_highlight_tx_id:
             term = self._pending_highlight
+            tx_id = self._pending_highlight_tx_id
             self._pending_highlight = ""
+            self._pending_highlight_tx_id = ""
             # Small delay so Qt finishes laying out the rows before we scroll.
-            QTimer.singleShot(80, lambda: self.scroll_and_highlight(term))
+            QTimer.singleShot(
+                80, lambda: self.scroll_and_highlight(term, tx_id=tx_id)
+            )
         self._refresh_truck_required_highlights()
 
     # ------------------------------------------------------------------
@@ -5337,6 +5384,28 @@ class DailyRegister(QWidget):
             "register_status": tx.register_status or "draft",
         }
 
+    @staticmethod
+    def _edit_save_status(orig, updates: dict) -> str:
+        """``register_status`` an edited saved row is written back with.
+
+        A truck that is still bad keeps the row parked until it is fixed.
+        Otherwise a row the accountant already had (verified, its pending-edit
+        clone, a submitted row, or one edited after submit and parked since)
+        goes straight back to Verify; plain drafts stay drafts.
+        """
+        if (updates.get("register_status") or "") == "parked":
+            return "parked"
+        if orig is None:
+            return updates.get("register_status") or "draft"
+        if (
+            getattr(orig, "verified", False)
+            or getattr(orig, "original_transaction_id", None)
+            or getattr(orig, "edited_after_verification", False)
+        ):
+            return "submitted"
+        status = getattr(orig, "register_status", "") or "submitted"
+        return "draft" if status in ("draft", "parked") else "submitted"
+
     def _apply_local_edit_status(self, row: int, body: dict) -> None:
         """Keep in-memory saved txs aligned after an edit save (no reload)."""
         tx = self._saved_txs.get(row)
@@ -5674,28 +5743,42 @@ class DailyRegister(QWidget):
             self._scroll_to_first_filter_match()
         self._table.viewport().update()
 
-    def scroll_and_highlight(self, term: str) -> None:
-        """Scroll to the first saved row that contains term and flash-highlight it.
-
-        Scans all visible columns for a case-insensitive substring match.
-        Applies a 2-second amber highlight then restores the original row background.
-        Does NOT change the active search filter.
-        """
-        if not term:
-            return
-        needle = term.strip().lower()
-
-        first_match = -1
+    def _saved_row_for_tx_id(self, tx_id: str) -> int:
+        """Grid row of the visible saved transaction with this id, else -1."""
+        if not tx_id:
+            return -1
         for row in range(self._saved_count):
             if self._table.isRowHidden(row):
                 continue
-            for col in range(self._table.columnCount()):
-                it = self._table.item(row, col)
-                if it and needle in it.text().lower():
-                    first_match = row
+            if str(self._saved_ids.get(row) or "") == tx_id:
+                return row
+        return -1
+
+    def scroll_and_highlight(self, term: str, *, tx_id: str = "") -> None:
+        """Scroll to a saved row and flash-highlight it.
+
+        ``tx_id`` (Browse double-click) selects that exact transaction. Without
+        it — or when that row is not on this view — falls back to the first
+        row containing ``term`` (case-insensitive, all visible columns).
+        Applies a 2-second amber highlight then restores the original row background.
+        Does NOT change the active search filter.
+        """
+        first_match = self._saved_row_for_tx_id(str(tx_id or "").strip())
+        needle = (term or "").strip().lower()
+        if first_match < 0 and not needle:
+            return
+
+        if first_match < 0:
+            for row in range(self._saved_count):
+                if self._table.isRowHidden(row):
+                    continue
+                for col in range(self._table.columnCount()):
+                    it = self._table.item(row, col)
+                    if it and needle in it.text().lower():
+                        first_match = row
+                        break
+                if first_match >= 0:
                     break
-            if first_match >= 0:
-                break
 
         if first_match < 0:
             return
@@ -8500,9 +8583,21 @@ class DailyRegister(QWidget):
         asyncio.ensure_future(self._save_whole_day())
 
     async def _save_whole_day(self, *, return_to_parked: bool = True) -> bool:
-        """Save everything for the day. From Parked that is the Parked grid AND
-        the unsaved My entries (keep-alive table or on-disk stash)."""
-        if not self._parked_mode or self._current_date is None:
+        """Save everything for the day, whichever sub-tab is showing.
+
+        From Parked: the Parked grid AND the unsaved My entries (keep-alive
+        table or on-disk stash). From Skipped: My entries + the local Parked
+        bucket go to the server; Skipped rows stay device-local in the day
+        draft. ``return_to_parked`` flips back to the side tab afterwards —
+        pass False when leaving the day (navigate / logout / submit).
+        """
+        if self._current_date is None:
+            return await self._do_save()
+        if self._skipped_mode:
+            return await self._save_whole_day_from_skipped(
+                return_to_skipped=return_to_parked
+            )
+        if not self._parked_mode:
             return await self._do_save()
         if not self._my_entries_unsaved():
             return await self._do_save()
@@ -8530,9 +8625,37 @@ class DailyRegister(QWidget):
         finally:
             self._save_all_in_flight = False
 
+    async def _save_whole_day_from_skipped(self, *, return_to_skipped: bool) -> bool:
+        """Skipped showing: save My (+ local Parked bucket); keep Skipped local.
+
+        Skipped rows are device-only follow-ups, so they are never sent as
+        drafts — they are captured into ``_local_skipped`` and persisted in
+        the day draft, which survives the My save.
+        """
+        if self._save_all_in_flight:
+            return False
+        self._save_all_in_flight = True
+        try:
+            self._commit_open_editor()
+            self._capture_side_bucket_from_active_table()
+            server_work = self._my_entries_unsaved() or bool(self._local_parked)
+            if not await self._set_view_mode_and_wait("my"):
+                self._flush_local_draft()
+                return False
+            if server_work:
+                ok = await self._do_save()
+            else:
+                self._flush_local_draft()
+                ok = True
+            if return_to_skipped and self._current_date is not None:
+                await self._set_view_mode_and_wait("skipped")
+            return ok
+        finally:
+            self._save_all_in_flight = False
+
     def _my_entries_unsaved(self) -> bool:
-        """Parked showing: My entries still hold dirty or typed-but-unsaved rows."""
-        if not self._parked_mode or self._current_date is None:
+        """Parked/Skipped showing: My entries still hold dirty or unsaved rows."""
+        if not (self._parked_mode or self._skipped_mode) or self._current_date is None:
             return False
         if self._my_session is not None and self._my_table is not None:
             return self._stashed_my_has_work()
@@ -9244,11 +9367,92 @@ class DailyRegister(QWidget):
         self,
         to_save: list,
         success_idxs: list[int],
-    ) -> None:
-        """Clear ACK'd editable rows on the currently bound ``self._table`` maps."""
-        for i in sorted(success_idxs, reverse=True):
-            row, _tx = to_save[i]
+    ) -> dict:
+        """Clear ACK'd editable rows on the currently bound ``self._table`` maps.
+
+        Rows are found by ``client_row_id``, not the index captured before the
+        network await: inserts / deletes / parking during the sync shift rows,
+        and clearing by stale index wiped the wrong row. A row edited while in
+        flight keeps its new values: they are returned as ``{rid: {col: text}}``
+        so the caller can carry them onto the saved row as a dirty edit (only
+        cells that differ from what was sent, see ``_outbox_sent_texts``).
+        """
+        carried: dict[str, dict[int, str]] = {}
+        rows: list[int] = []
+        for i in success_idxs:
+            row, tx = to_save[i]
+            row = self._outbox_live_row(row, tx)
+            if row < 0:
+                continue  # deleted/moved while syncing — server copy stands
+            rid = str(getattr(tx, "client_row_id", "") or "")
+            sent = self._outbox_sent_texts.pop(rid, None) if rid else None
+            if sent is not None:
+                now = self._editable_row_texts(row)
+                edits = {c: t for c, t in now.items() if sent.get(c) != t}
+                if edits:
+                    carried[rid] = edits
+            rows.append(row)
+        for row in sorted(set(rows), reverse=True):
             self._mark_new_row_saved(row, flush=False)
+        return carried
+
+    def _editable_row_for_client_id(self, rid: str) -> int:
+        """Current editable row carrying ``client_row_id`` ``rid``, else -1."""
+        if not rid or self._table is None:
+            return -1
+        for row in range(self._saved_count, self._table.rowCount()):
+            meta = self._pending_row_meta.get(row) or {}
+            if str(meta.get("client_row_id") or "") == rid:
+                return row
+        return -1
+
+    def _outbox_live_row(self, row: int, tx) -> int:
+        """Where a row sent by the outbox is now (-1 when it is gone)."""
+        rid = str(getattr(tx, "client_row_id", "") or "")
+        if rid:
+            return self._editable_row_for_client_id(rid)
+        return row if row >= self._saved_count else -1
+
+    def _editable_row_texts(self, row: int) -> dict[int, str]:
+        texts: dict[int, str] = {}
+        for col in range(self._table.columnCount()):
+            if col in READONLY_COLS or col in CHECK_COLS or col == COL_SNO:
+                continue
+            it = self._table.item(row, col)
+            texts[col] = it.text() if it is not None else ""
+        return texts
+
+    def _carry_in_flight_edits(self, carried: dict, acked_txs: list) -> None:
+        """Re-apply edits typed during a sync onto the just-saved rows (dirty)."""
+        if not carried:
+            return
+        for tx in acked_txs:
+            texts = carried.get(str(getattr(tx, "client_row_id", "") or ""))
+            if not texts:
+                continue
+            tx_id = str(getattr(tx, "_id", "") or "")
+            row = next(
+                (
+                    r for r in range(self._saved_count)
+                    if str(self._saved_ids.get(r) or "") == tx_id
+                ),
+                -1,
+            )
+            if row < 0:
+                continue
+            changed = False
+            prev = self._table.blockSignals(True)
+            try:
+                for col, text in texts.items():
+                    it = self._table.item(row, col)
+                    if it is None or it.text() == text:
+                        continue
+                    it.setText(text)
+                    changed = True
+            finally:
+                self._table.blockSignals(prev)
+            if changed:
+                self._mark_dirty(row)
 
     def _apply_outbox_acks_ui(
         self,
@@ -9274,9 +9478,10 @@ class DailyRegister(QWidget):
         def _mutate() -> None:
             if drained_parked_ids:
                 self._drop_local_parked_by_client_ids(drained_parked_ids)
-            self._apply_outbox_ack_marks(to_save, success_idxs)
+            carried = self._apply_outbox_ack_marks(to_save, success_idxs)
             if acked_txs:
                 self._append_saved_transactions(acked_txs)
+                self._carry_in_flight_edits(carried, acked_txs)
             # Clear-in-place + insertRow leaves empty holes above leftovers
             # (and stale truck-dialog row indexes). Pack so Allow/Correct/Park
             # still hit the visible leftover row.
@@ -9530,9 +9735,9 @@ class DailyRegister(QWidget):
         Outbox rows already marked PENDING / IN_FLIGHT after Save are durable
         locally and must not trip the leave dialog (drain owns them).
 
-        While Parked is showing, also inspect the keep-alive My table/session so
-        navigation prompts still see leftover My entries. Pass
-        ``include_stashed_my=False`` for Parked-surface Save outcomes that must
+        While Parked or Skipped is showing, also inspect the keep-alive My
+        table/session so navigation prompts still see leftover My entries. Pass
+        ``include_stashed_my=False`` for side-surface Save outcomes that must
         ignore the hidden My grid.
         """
         if self._dirty_rows:
@@ -9550,7 +9755,7 @@ class DailyRegister(QWidget):
                 if status in (SYNC_PENDING, SYNC_IN_FLIGHT):
                     continue
             return True
-        if include_stashed_my and self._parked_mode:
+        if include_stashed_my and (self._parked_mode or self._skipped_mode):
             return self._stashed_my_has_work()
         return False
 
@@ -10477,6 +10682,10 @@ class DailyRegister(QWidget):
                         continue
                     self._set_row_sync_status(row, SYNC_IN_FLIGHT)
                     to_save.append((row, tx))
+                    rid = str(getattr(tx, "client_row_id", "") or "")
+                    if rid:
+                        # What went to the server; ACK carries later edits.
+                        self._outbox_sent_texts[rid] = self._editable_row_texts(row)
                 self._flush_local_draft()
 
                 if not to_save:
@@ -10517,8 +10726,10 @@ class DailyRegister(QWidget):
                     )
                 except Exception as exc:
                     def _mark_failed() -> None:
-                        for row, _tx in to_save:
-                            self._set_row_sync_status(row, SYNC_FAILED)
+                        for row, tx in to_save:
+                            row = self._outbox_live_row(row, tx)
+                            if row >= 0:
+                                self._set_row_sync_status(row, SYNC_FAILED)
                         self._flush_local_draft()
 
                     fail_ui = self._run_on_outbox_drain_surface(
@@ -10541,8 +10752,8 @@ class DailyRegister(QWidget):
                 already_exists = 0
                 acked_txs: list = []
                 success_idxs: list[int] = []
-                pending_status: list[tuple[int, str]] = []
-                for i, ((row, _tx), (status_key, saved_tx, err)) in enumerate(
+                pending_status: list[tuple[int, Transaction, str]] = []
+                for i, ((row, sent_tx), (status_key, saved_tx, err)) in enumerate(
                     zip(to_save, outcomes)
                 ):
                     if status_key in ("created", "already_exists"):
@@ -10554,15 +10765,17 @@ class DailyRegister(QWidget):
                         success_idxs.append(i)
                     elif err in ("cancelled", "not processed"):
                         cancelled = True
-                        pending_status.append((row, SYNC_PENDING))
+                        pending_status.append((row, sent_tx, SYNC_PENDING))
                     else:
                         any_fail = True
-                        pending_status.append((row, SYNC_FAILED))
+                        pending_status.append((row, sent_tx, SYNC_FAILED))
 
                 if pending_status:
                     def _apply_pending_status() -> None:
-                        for row, status in pending_status:
-                            self._set_row_sync_status(row, status)
+                        for row, sent_tx, status in pending_status:
+                            row = self._outbox_live_row(row, sent_tx)
+                            if row >= 0:
+                                self._set_row_sync_status(row, status)
 
                     self._run_on_outbox_drain_surface(
                         drain_day, drain_table, _apply_pending_status
@@ -10680,6 +10893,7 @@ class DailyRegister(QWidget):
             finally:
                 self._outbox_drain_in_flight = False
                 self._outbox_cancel_requested = False
+                self._outbox_sent_texts.clear()
                 reload_day = (
                     drain_day
                     if (
@@ -11361,8 +11575,9 @@ class DailyRegister(QWidget):
         if choice == "discard":
             self._clear_local_draft()
             return True
-        # Save as draft; if the user cancels mid-save (duplicates / off-date), stay.
-        return await self._do_save()
+        # Save as draft (whole day, every sub-tab); if the user cancels
+        # mid-save (duplicates / off-date), stay.
+        return await self._save_whole_day(return_to_parked=False)
 
     def _row_marked_parked(self, row: int) -> bool:
         """True when the row is tagged for the Parked truck follow-up tab."""
@@ -11515,6 +11730,7 @@ class DailyRegister(QWidget):
         # still go through per-row pending-edit (rarer, different semantics).
         inplace_updates: list[tuple[int, object, dict]] = []
         pending_edit_rows: list[tuple[int, object, dict]] = []
+        entered_verify_rows: set[int] = set()
         for row in sorted(self._dirty_rows):
             if parked_only and not self._row_marked_parked(row):
                 continue
@@ -11531,6 +11747,15 @@ class DailyRegister(QWidget):
             updates["last_edited_at"] = datetime.utcnow()
             updates["last_edited_by"] = self._user._id
             orig = self._saved_txs.get(row)
+            updates["register_status"] = self._edit_save_status(orig, updates)
+            if (
+                orig is not None
+                and not orig.verified
+                and updates["register_status"] == "submitted"
+                and (getattr(orig, "register_status", "") or "submitted")
+                != "submitted"
+            ):
+                entered_verify_rows.add(row)
             if orig is not None and getattr(orig, "original_transaction_id", None):
                 updates["edited_after_verification"] = True
                 inplace_updates.append((row, tx_id, updates))
@@ -11598,11 +11823,21 @@ class DailyRegister(QWidget):
             try:
                 await insert_pending_edit(tx_id, updates, self._user._id)
                 updated += 1
-                pending_edit_ok += 1
+                if updates.get("register_status") == "submitted":
+                    pending_edit_ok += 1
                 self._dirty_rows.discard(row)
-                self._apply_local_edit_status(row, updates)
+                # The verified original is untouched on the server (the clone
+                # carries the edit), so keep its local status as-is.
+                local = {
+                    k: v for k, v in updates.items() if k != "register_status"
+                }
+                self._apply_local_edit_status(row, local)
             except Exception as exc:
                 errors.append(f"Row {row + 1}: {exc}")
+        # In-place edits that (re)entered Verify, e.g. a fixed parked clone.
+        for row, _tx_id, _body in inplace_updates:
+            if row in entered_verify_rows and row not in self._dirty_rows:
+                pending_edit_ok += 1
         # Verified edits land in Verify → Edited; bump sidebar like Submit.
         if pending_edit_ok:
             self.verify_queue_bumped.emit(int(pending_edit_ok))
@@ -12955,6 +13190,13 @@ class DailyRegister(QWidget):
                 details[header] = text
         return details
 
+    def _saved_truck_for_row(self, row: int) -> str:
+        """Server truck of a saved row ("" for unsaved rows)."""
+        if row >= self._saved_count:
+            return ""
+        tx = self._saved_txs.get(row)
+        return (getattr(tx, "truck_number", "") or "") if tx is not None else ""
+
     def _set_truck_cell(self, row: int, value: str) -> None:
         it = self._table.item(row, COL_TRUCK)
         prev = self._table.blockSignals(True)
@@ -13166,7 +13408,10 @@ class DailyRegister(QWidget):
             resolved_rows = {i.row for i in dlg.issues}
             for issue in live:
                 if issue.row not in resolved_rows:
-                    self._set_truck_cell(issue.row, "")
+                    # A saved row keeps the truck it already had on the server.
+                    self._set_truck_cell(
+                        issue.row, self._saved_truck_for_row(issue.row)
+                    )
         if parked_any:
             self._after_truck_dialog_parked()
 
@@ -13451,7 +13696,9 @@ class DailyRegister(QWidget):
             for key, value in bodies[str(self._saved_ids[row])].items():
                 if not key.startswith("_") and hasattr(tx, key):
                     setattr(tx, key, value)
-            tx.register_status = "draft"
+            tx.register_status = (
+                bodies[str(self._saved_ids[row])].get("register_status") or "draft"
+            )
             released.append(tx)
         self._apply_unparked_to_day_cache(released)
         self._append_saved_txs_onto_my_surface(
@@ -13483,6 +13730,15 @@ class DailyRegister(QWidget):
         if self._view_mode != "my":
             self.set_view_mode("my")
 
+    def _unpark_status_for(self, tx_id) -> str:
+        """Status a saved parked row leaves Parked with (draft or submitted)."""
+        for row, saved_id in self._saved_ids.items():
+            if str(saved_id) == str(tx_id):
+                return self._edit_save_status(
+                    self._saved_txs.get(row), {"register_status": "draft"}
+                )
+        return "draft"
+
     async def _unpark_saved_rows(
         self,
         patches: list,
@@ -13513,7 +13769,8 @@ class DailyRegister(QWidget):
                 tx_id, body = item, {}
             if not tx_id:
                 continue
-            body["register_status"] = "draft"
+            # Parked edit of a verified/submitted row → straight to Verify.
+            body["register_status"] = self._unpark_status_for(tx_id)
             # Parked → draft is not an after-verify edit.
             body.pop("edited_after_verification", None)
             pairs.append((tx_id, body))
@@ -13529,6 +13786,12 @@ class DailyRegister(QWidget):
             updated = await bulk_update_transactions(pairs)
             self._release_saved_parked_rows(pairs)
             unparked_ids = [tx_id for tx_id, _body in pairs]
+            to_verify = sum(
+                1 for _tx_id, body in pairs
+                if body.get("register_status") == "submitted"
+            )
+            if to_verify:
+                self.verify_queue_bumped.emit(int(to_verify))
             count = updated or n
             self.transient_status.emit(
                 status_message

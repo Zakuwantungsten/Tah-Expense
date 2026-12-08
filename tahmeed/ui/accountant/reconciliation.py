@@ -1525,6 +1525,7 @@ class _ReconUploadDetail(QWidget):
                                  "openpyxl is required for Excel export.")
             return
         from openpyxl.styles import Font, PatternFill, Alignment
+        from openpyxl.utils import get_column_letter
 
         from tahmeed.ui.widgets.export_runner import (
             attach_export_overlay,
@@ -1557,7 +1558,7 @@ class _ReconUploadDetail(QWidget):
         ws = wb.active
         ws.title = self._title[:28]
         last_col = len(self._cols)
-        col_end = ws.cell(1, last_col).column_letter
+        col_end = get_column_letter(last_col)
 
         ws.merge_cells(f"A1:{col_end}1")
         ws["A1"] = "TAHMEED COACH TZ LTD"
@@ -1596,7 +1597,7 @@ class _ReconUploadDetail(QWidget):
         ws.cell(ws.max_row, last_col).font = Font(name="Cascadia Code", bold=True, size=11)
 
         for idx, (_, _f, width, _a, _m) in enumerate(self._cols, 1):
-            ws.column_dimensions[ws.cell(1, idx).column_letter].width = max(10, width // 7)
+            ws.column_dimensions[get_column_letter(idx)].width = max(10, width // 7)
         ws.freeze_panes = ws.cell(hdr_row + 1, 1)
 
         tag = recon_svc.station_display_name(self._station).replace(" ", "_")

@@ -48,6 +48,7 @@ from tahmeed.ui.widgets.loading_overlay import hide_widget_loading, show_widget_
 try:
     import openpyxl
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
     _HAS_OPENPYXL = True
 except ImportError:
     openpyxl = None  # type: ignore
@@ -294,7 +295,7 @@ def _write_skipped_xlsx(path: str, docs: List[dict]) -> None:
 
     widths = [10, 18, 14, 14, 16, 28, 12, 38, 16, 20, 14, 12, 28]
     for i, w in enumerate(widths, 1):
-        ws.column_dimensions[ws.cell(1, i).column_letter].width = w
+        ws.column_dimensions[get_column_letter(i)].width = w
 
     wb.save(path)
 

@@ -225,28 +225,37 @@ async def fetch_receipt_file_meta(file_id: str) -> dict[str, Any]:
     return await api_client.request("GET", f"v1/receipts/files/{fid}/meta")
 
 
-async def fetch_receipt_file_bytes(file_id: str) -> tuple[bytes, dict[str, str]]:
-    """Return raw bytes + useful headers for the shared desk viewer."""
-    import httpx
+async def fetch_receipt_file_bytes(
+    file_id: str,
+    *,
+    on_bytes: Any | None = None,
+    should_cancel: Any | None = None,
+) -> tuple[bytes, dict[str, str]]:
+    """Return raw bytes + useful headers for the shared desk viewer.
+
+    Large files come down as parallel ``Range`` segments (IDM-style);
+    ``on_bytes(n)`` is called as each segment lands.
+    """
+    from tahmeed.services.chunked_transfer import download_segmented
 
     fid = (file_id or "").strip()
     if not fid:
         raise ValueError("File id is required")
-    response = await api_client.request_response(
-        "GET",
+    body, headers = await download_segmented(
         f"v1/receipts/files/{fid}/open",
-        timeout=httpx.Timeout(120.0, connect=5.0),
+        on_bytes=on_bytes,
+        should_cancel=should_cancel,
     )
     filename = ""
-    disposition = response.headers.get("content-disposition") or ""
+    disposition = headers.get("content-disposition") or ""
     if "filename=" in disposition:
         filename = disposition.split("filename=", 1)[-1].strip().strip('"')
     meta = {
-        "content_type": response.headers.get("content-type") or "application/octet-stream",
+        "content_type": headers.get("content-type") or "application/octet-stream",
         "filename": filename,
-        "content_length": response.headers.get("content-length") or "",
+        "content_length": headers.get("content-length") or "",
     }
-    return response.content, meta
+    return body, meta
 
 
 async def approve_files(file_ids: list[str]) -> dict[str, Any]:
@@ -343,33 +352,109 @@ def _multipart_files(paths: list[str]) -> tuple[list[Any], list[Any]]:
     return files, handles
 
 
-async def upload_parked_files(
-    paths: list[str], *, ownership: str = ""
-) -> dict[str, Any]:
-    """Multipart early drop into parked inbox (no request/tx). Atomic on server.
+def _new_progress(paths: list[str], on_progress: Any | None) -> Any | None:
+    from pathlib import Path
 
-    Optional ``ownership`` stamps intended_ownership for person-scoped Inbox.
+    from tahmeed.services.chunked_transfer import TransferProgress
+
+    if on_progress is None:
+        return None
+    sizes = [Path(p).stat().st_size for p in paths if Path(p).is_file()]
+    return TransferProgress(
+        bytes_total=sum(sizes), files_total=len(sizes), on_progress=on_progress
+    )
+
+
+async def _post_receipt_upload(
+    path: str,
+    paths: list[str],
+    data: dict[str, str],
+    *,
+    on_progress: Any | None,
+    should_cancel: Any | None,
+) -> dict[str, Any]:
+    """Stage files in parallel chunks, then POST ``upload_ids`` to *path*.
+
+    Falls back to one multipart POST when the server predates chunked uploads.
+    ``on_progress(TransferSnapshot)`` gets live byte counts, speed and ETA.
     """
     import httpx
 
-    files, handles = _multipart_files(paths)
+    from tahmeed.services.chunked_transfer import stage_files, staged_form
+
+    from pathlib import Path
+
+    readable = [p for p in paths if Path(p).is_file()]
+    if not readable:
+        raise ValueError("No readable files selected")
+    progress = _new_progress(readable, on_progress)
+    upload_ids, uploader = await stage_files(
+        readable, progress=progress, should_cancel=should_cancel
+    )
+    if upload_ids is None:
+        files, handles = _multipart_files(readable)
+        try:
+            if progress is not None:
+                progress.set_phase("uploading", current="sending as one request")
+            result = await api_client.request(
+                "POST",
+                path,
+                files=files,
+                data=data,
+                timeout=httpx.Timeout(600.0, connect=10.0),
+            )
+        finally:
+            for handle in handles:
+                handle.close()
+        if progress is not None:
+            progress.add_bytes(progress.bytes_total - progress.bytes_done)
+            progress.set_phase("done")
+        return result
+
+    if should_cancel is not None and should_cancel():
+        await uploader.discard_all()
+        raise InterruptedError("Upload cancelled")
+    if progress is not None:
+        progress.set_phase("finishing")
     try:
-        if not files:
-            raise ValueError("No readable files selected")
-        data: dict[str, str] | None = None
-        own = (ownership or "").strip()
-        if own:
-            data = {"ownership": own}
-        return await api_client.request(
+        result = await api_client.request(
             "POST",
-            "v1/receipts/files/upload",
-            files=files,
-            data=data,
-            timeout=httpx.Timeout(120.0, connect=5.0),
+            path,
+            data={**data, "upload_ids": staged_form(upload_ids)},
+            # Server reads + validates + stores every file in this call.
+            timeout=httpx.Timeout(600.0, connect=10.0),
         )
-    finally:
-        for handle in handles:
-            handle.close()
+    except Exception:
+        await uploader.discard_all()
+        raise
+    if progress is not None:
+        progress.set_phase("done")
+    return result
+
+
+async def upload_parked_files(
+    paths: list[str],
+    *,
+    ownership: str = "",
+    on_progress: Any | None = None,
+    should_cancel: Any | None = None,
+) -> dict[str, Any]:
+    """Early drop into parked inbox (no request/tx). Atomic on server.
+
+    Optional ``ownership`` stamps intended_ownership for person-scoped Inbox.
+    Large files are sent as parallel chunks (no size cap).
+    """
+    data: dict[str, str] = {}
+    own = (ownership or "").strip()
+    if own:
+        data["ownership"] = own
+    return await _post_receipt_upload(
+        "v1/receipts/files/upload",
+        paths,
+        data,
+        on_progress=on_progress,
+        should_cancel=should_cancel,
+    )
 
 
 async def upload_and_link_files(
@@ -378,32 +463,29 @@ async def upload_and_link_files(
     *,
     partial: bool = False,
     partial_note: str = "",
+    on_progress: Any | None = None,
+    should_cancel: Any | None = None,
 ) -> dict[str, Any]:
-    """Atomic park + link (server rolls back parked files if link fails)."""
-    import json
-    import httpx
+    """Atomic park + link (server rolls back parked files if link fails).
 
-    files, handles = _multipart_files(paths)
-    try:
-        if not files:
-            raise ValueError("No readable files selected")
-        tx_ids = [str(t).strip() for t in transaction_ids if str(t).strip()]
-        if not tx_ids:
-            raise ValueError("No transactions selected")
-        return await api_client.request(
-            "POST",
-            "v1/receipts/upload-and-link",
-            files=files,
-            data={
-                "transaction_ids": json.dumps(tx_ids),
-                "partial": "true" if partial else "false",
-                "partial_note": partial_note or "",
-            },
-            timeout=httpx.Timeout(120.0, connect=5.0),
-        )
-    finally:
-        for handle in handles:
-            handle.close()
+    Large files are sent as parallel chunks (no size cap).
+    """
+    import json
+
+    tx_ids = [str(t).strip() for t in transaction_ids if str(t).strip()]
+    if not tx_ids:
+        raise ValueError("No transactions selected")
+    return await _post_receipt_upload(
+        "v1/receipts/upload-and-link",
+        paths,
+        {
+            "transaction_ids": json.dumps(tx_ids),
+            "partial": "true" if partial else "false",
+            "partial_note": partial_note or "",
+        },
+        on_progress=on_progress,
+        should_cancel=should_cancel,
+    )
 
 
 async def mark_reminded(

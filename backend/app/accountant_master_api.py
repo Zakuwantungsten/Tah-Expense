@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from datetime import date, datetime
 from typing import Annotated, Any
@@ -19,7 +20,10 @@ from .accountant_master_ops import (
     exclude_supplier_payments,
     fmt_master_amount,
     ledger_sort_clauses,
+    master_amount_labels,
+    master_base_match,
     master_period_clause,
+    master_receipt_label,
     master_short_name,
     master_year_bounds,
     merge_and_clauses,
@@ -97,7 +101,45 @@ def _normalize_user_id(value: Any) -> ObjectId | None:
         return None
 
 
+# Supplier category names change rarely; every Master request (page, count,
+# totals, ▾ values) needs them, so cache briefly per process.
+_SUPPLIER_CACHE_TTL = 60.0
+# (db object, fetched_at, names) — identity check, never a reused id().
+_supplier_cache: list[tuple[Any, float, list[str]]] = []
+
+_master_index_task: asyncio.Task | None = None
+
+
+async def _ensure_master_index(db: Any) -> None:
+    """Best-effort ledger index (migrate.py is authoritative). Safe to repeat."""
+    try:
+        await db.transactions.create_index(
+            [("date", -1), ("created_at", -1)],
+            name="master_verified_date",
+            partialFilterExpression={"verified": True},
+        )
+    except Exception:
+        pass
+
+
+def _schedule_master_index(db: Any) -> None:
+    global _master_index_task
+    if _master_index_task is not None:
+        return
+    try:
+        _master_index_task = asyncio.get_running_loop().create_task(
+            _ensure_master_index(db)
+        )
+    except RuntimeError:
+        pass
+
+
 async def _supplier_names_lower(db: Any) -> list[str]:
+    now = time.monotonic()
+    if _supplier_cache:
+        cached_db, fetched_at, cached = _supplier_cache[0]
+        if cached_db is db and now - fetched_at < _SUPPLIER_CACHE_TTL:
+            return cached
     try:
         docs = await db.categories.find(
             {"is_supplier": True, "active": {"$ne": False}},
@@ -110,6 +152,7 @@ async def _supplier_names_lower(db: Any) -> list[str]:
         name = str(doc.get("name") or "").strip().lower()
         if name:
             names.append(name)
+    _supplier_cache[:] = [(db, now, names)]
     return names
 
 
@@ -163,6 +206,7 @@ async def _master_query(
     column_filters_raw: str,
 ) -> dict[str, Any]:
     db = _database(request)
+    _schedule_master_index(db)
     filters = parse_column_filters_json(column_filters_raw)
     cashier_names = list(filters.pop("cashier", []) or [])
     suppliers = await _supplier_names_lower(db)
@@ -244,6 +288,10 @@ async def list_master(
     sort_asc: bool = False,
     limit: int = Query(50, ge=1, le=2000),
     skip: int = Query(0, ge=0),
+    include_total: bool = Query(
+        True,
+        description="False on scroll pages: the client already has the total",
+    ),
 ) -> dict:
     query = await _master_query(
         request, **_common_filters(
@@ -253,16 +301,23 @@ async def list_master(
     )
     sort = ledger_sort_clauses(sort_field, sort_asc)
     db = _database(request)
-    docs = (
-        await db.transactions.find(query)
-        .sort(sort)
-        .skip(skip)
-        .limit(limit)
-        .to_list(length=limit)
-    )
-    # Real match count (not page length) + names for this page — one RTT for
-    # Master Expenses first paint / scroll (Phase 1 composite list).
-    total = await db.transactions.count_documents(query)
+
+    async def _page() -> list[dict]:
+        return (
+            await db.transactions.find(query)
+            .sort(sort)
+            .skip(skip)
+            .limit(limit)
+            .to_list(length=limit)
+        )
+
+    async def _total() -> int | None:
+        if not include_total:
+            return None
+        return int(await db.transactions.count_documents(query))
+
+    # Page + real match count run concurrently (one RTT for the client).
+    docs, total = await asyncio.gather(_page(), _total())
     cashier_oids: list[ObjectId] = []
     for doc in docs:
         oid = _normalize_user_id(doc.get("cashier_id"))
@@ -273,11 +328,13 @@ async def list_master(
         str(oid): names_map.get(oid, "Unknown cashier")
         for oid in set(cashier_oids)
     }
-    return {
+    out: dict[str, Any] = {
         "items": json_safe(docs),
-        "total": int(total),
         "cashier_names": cashier_names,
     }
+    if total is not None:
+        out["total"] = total
+    return out
 
 
 @master.get("/count")
@@ -396,24 +453,27 @@ async def _compute_master_month_totals(db: Any, year: int) -> dict[str, Any]:
     return {"year": year, "months": months}
 
 
-async def _compute_master_trucks(db: Any, year: int | None) -> list[str]:
+async def _master_meta_query(db: Any, year: int | None) -> dict[str, Any]:
+    """Same row scope as the Master grid (no trashed / deletion-requested /
+    supplier rows) so every toolbar option can actually match something."""
     start, end, _ = master_year_bounds(year, 0)
-    query = {
-        "verified": True,
-        **master_period_clause(start, end),
-    }
+    return exclude_supplier_payments(
+        master_base_match(start, end), await _supplier_names_lower(db)
+    )
+
+
+async def _compute_master_trucks(db: Any, year: int | None) -> list[str]:
+    query = await _master_meta_query(db, year)
     vals = await db.transactions.distinct("truck_number", query)
-    return sorted(v for v in vals if v)
+    return sorted(v for v in vals if isinstance(v, str) and v.strip())
 
 
 async def _compute_master_categories(db: Any, year: int | None) -> list[str]:
-    start, end, _ = master_year_bounds(year, 0)
-    query = {
-        "verified": True,
-        **master_period_clause(start, end),
-    }
+    query = await _master_meta_query(db, year)
     vals = await db.transactions.distinct("category_name", query)
-    return sorted(v for v in vals if v)
+    return sorted(
+        (v for v in vals if isinstance(v, str) and v.strip()), key=str.lower
+    )
 
 
 @master.get("/totals")
@@ -631,49 +691,69 @@ async def master_column_values(
         return {"items": items}
 
     if field == "item":
-        items_raw = await db.transactions.distinct("item", query)
-        cats = await db.transactions.distinct("category_name", query)
-        names = {*(v for v in items_raw if v), *(v for v in cats if v)}
+        # ITEM cell = item, falling back to category_name when item is empty.
+        docs = await aggregate_list(
+            db.transactions,
+            [
+                {"$match": query},
+                {
+                    "$group": {
+                        "_id": {
+                            "$cond": [
+                                {"$in": [{"$ifNull": ["$item", ""]}, [""]]},
+                                "$category_name",
+                                "$item",
+                            ]
+                        }
+                    }
+                },
+            ],
+            None,
+        )
+        names = {d["_id"] for d in docs if isinstance(d.get("_id"), str) and d["_id"]}
         return {"items": sorted(names, key=str.lower)}
 
     if field == "receipt_status":
         raw = await db.transactions.distinct("receipt_status", query)
-        labels: set[str] = set()
-        for st in raw:
-            key = (st or "pending").strip().lower().replace(" ", "_")
-            if key in ("missing", "no_receipt", "no", "n/a", "none"):
-                labels.add("No Receipt")
-            elif key == "received":
-                labels.add("Received")
-            else:
-                labels.add("Pending")
+        labels = {master_receipt_label(st) for st in raw}
+        if await db.transactions.count_documents(
+            merge_and_clauses(dict(query), [{"receipt_status": None}]), limit=1
+        ):
+            labels.add("Pending")
         return {"items": sorted(labels)}
 
     if field in ("tzs", "usd"):
-        cur_match = (
-            {"$in": [{"$toUpper": "$currency"}, ["TZS", "TSH", "TZ"]]}
-            if field == "tzs"
-            else {"$eq": [{"$toUpper": "$currency"}, "USD"]}
-        )
-        decimals = 0 if field == "tzs" else 2
-        docs = await aggregate_list(db.transactions, 
+        # Group on the inputs of the grid's amount cells, then format with the
+        # exact same rules so every ▾ label round-trips to the filter.
+        docs = await aggregate_list(
+            db.transactions,
             [
                 {"$match": query},
-                {"$match": {"$expr": cur_match}},
-                {"$group": {"_id": "$amount"}},
-                {"$limit": 5000},
-            ]
-        , 5000)
-        return {
-            "items": sorted(
                 {
-                    fmt_master_amount(float(d["_id"]), decimals=decimals)
-                    for d in docs
-                    if d.get("_id") is not None
+                    "$group": {
+                        "_id": {
+                            "c": "$currency",
+                            "a": "$amount",
+                            "u": "$amount_usd",
+                        }
+                    }
                 },
-                key=lambda s: parse_master_filter_amount(s) or 0.0,
-            )
-        }
+            ],
+            None,
+        )
+        pick = 0 if field == "tzs" else 1
+        amounts: set[str] = set()
+        for d in docs:
+            key = d.get("_id") or {}
+            label = master_amount_labels(key.get("c"), key.get("a"), key.get("u"))[pick]
+            if label:
+                amounts.add(label)
+
+        def _amount_sort(s: str) -> tuple:
+            parts = s.split()
+            return (len(parts) > 1, parse_master_filter_amount(parts[-1]) or 0.0, s)
+
+        return {"items": sorted(amounts, key=_amount_sort)}
 
     if field == "ref_float":
         vals = await db.transactions.distinct("ref_float", query)

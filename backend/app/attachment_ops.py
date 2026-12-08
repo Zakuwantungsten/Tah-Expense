@@ -33,8 +33,10 @@ _ALLOWED_EXT = {
     ".txt",
 }
 
-# Soft cap to avoid unbounded multipart uploads filling the API host disk.
-MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+# No per-file size cap: large receipts arrive via chunked uploads
+# (chunked_upload_ops), which check free disk space up front instead.
+# Rejected uploads copied to quarantine/ are truncated to this many bytes.
+QUARANTINE_COPY_MAX_BYTES = 25 * 1024 * 1024
 
 
 def attachments_root(base: Path) -> Path:

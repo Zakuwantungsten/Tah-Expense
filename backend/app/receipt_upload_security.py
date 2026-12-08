@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from .attachment_ops import ALLOWED_ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES
+from .attachment_ops import ALLOWED_ATTACHMENT_EXTENSIONS
 
 # Intermediate suffixes that must never appear in a receipt filename chain.
 _DANGEROUS_EXT = frozenset(
@@ -253,11 +253,6 @@ def validate_receipt_upload(
     name = sanitize_upload_filename(filename)
     if not content:
         raise UploadSecurityError("Empty file rejected", code="empty_file")
-    if len(content) > MAX_ATTACHMENT_BYTES:
-        raise UploadSecurityError(
-            f"File exceeds maximum size of {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB.",
-            code="too_large",
-        )
     if has_dangerous_extension_chain(name):
         raise UploadSecurityError(
             f"Dangerous filename '{name}' rejected",

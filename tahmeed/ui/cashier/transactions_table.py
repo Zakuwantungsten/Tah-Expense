@@ -232,6 +232,8 @@ def _format_upload_total(upload: dict) -> str:
 
 class TransactionBrowser(QWidget):
     go_to_date = Signal(object, str)
+    # Open one row: (register day, fallback text, tx id, "merged" | "parked").
+    go_to_tx = Signal(object, str, str, str)
     go_to_upload = Signal(str, object)
 
     def __init__(
@@ -1295,9 +1297,7 @@ class TransactionBrowser(QWidget):
         for offset, tx in enumerate(txs):
             i = start_row + offset
             row_bg = _stripe_bg(i)
-            d = tx.date
-            date_str = d.strftime("%d/%m/%Y") if hasattr(d, "strftime") else str(d)
-            t.setItem(i, _M_COL_DATE, _ro(date_str, bg=row_bg))
+            t.setItem(i, _M_COL_DATE, _date_cell(tx, row_bg))
             t.setItem(i, _M_COL_ITEM, _ro(tx.item or tx.category_name or "", bg=row_bg))
             t.setItem(i, _M_COL_DESC, _ro(tx.description or "", bg=row_bg))
             t.setItem(i, _M_COL_PAYEE, _ro(tx.payee or "", bg=row_bg))
@@ -1694,9 +1694,7 @@ class TransactionBrowser(QWidget):
         for offset, tx in enumerate(txs):
             i = start_row + offset
             row_bg = _stripe_bg(i)
-            d = tx.date
-            date_str = d.strftime("%d/%m/%Y") if hasattr(d, "strftime") else str(d)
-            t.setItem(i, _A_COL_DATE, _ro(date_str, bg=row_bg))
+            t.setItem(i, _A_COL_DATE, _date_cell(tx, row_bg))
             t.setItem(i, _A_COL_ITEM, _ro(tx.item or tx.category_name or "", bg=row_bg))
             t.setItem(i, _A_COL_DESC, _ro(tx.description or "", bg=row_bg))
             t.setItem(i, _A_COL_TRUCK, _ro(tx.truck_number or "", bg=row_bg))
@@ -1883,24 +1881,29 @@ class TransactionBrowser(QWidget):
             if row < 0 or row >= len(self._results_advanced):
                 return
             tx = self._results_advanced[row]
-            d = _as_py_date(tx.date)
-            if d is None:
-                return
             descs = self._subitem_combo.selected_values()
             term = descs[0] if len(descs) == 1 else self._adv_kw_edit.text().strip()
-            self.go_to_date.emit(d, term)
+            self._emit_go_to_tx(tx, term)
             return
         if self._current_mode == _MODE_SMART:
             row = self._smart_table.currentRow()
             if row < 0 or row >= len(self._results_smart):
                 return
             tx = self._results_smart[row]
-            # Imported rows live on their upload's register day, not the Excel date.
-            d = _as_py_date(tx.import_primary_date or tx.date)
-            if d is None:
-                return
             term = (tx.description or tx.truck_number or "").strip()
-            self.go_to_date.emit(d, term)
+            self._emit_go_to_tx(tx, term)
+
+    def _emit_go_to_tx(self, tx, term: str) -> None:
+        """Open the row's register day (not its Excel date) and select that row."""
+        # Imported / reconciled rows live on their register day, not the Excel date.
+        d = _register_day(tx)
+        if d is None:
+            return
+        tx_id = str(getattr(tx, "_id", "") or "")
+        # Merged hides parked rows — open those on the Parked tab instead.
+        status = (getattr(tx, "register_status", "") or "").strip().lower()
+        view = "parked" if status == "parked" else "merged"
+        self.go_to_tx.emit(d, term, tx_id, view)
 
     # ── Export ────────────────────────────────────────────────────────────────
 
@@ -2241,6 +2244,25 @@ def _optional_date(de: QDateEdit) -> Optional[date]:
     if qd == _ANY_DATE:
         return None
     return _qdate_to_py(qd)
+
+
+def _register_day(tx) -> Optional[date]:
+    """Register day a row is filed under (upload/Reconciled day, else Excel date)."""
+    return _as_py_date(getattr(tx, "import_primary_date", None) or getattr(tx, "date", None))
+
+
+def _date_cell(tx, bg: str) -> QTableWidgetItem:
+    """Excel Date cell; tooltip names the register day when it differs."""
+    d = getattr(tx, "date", None)
+    date_str = d.strftime("%d/%m/%Y") if hasattr(d, "strftime") else str(d)
+    it = _ro(date_str, bg=bg)
+    reg_day = _register_day(tx)
+    if reg_day is not None and reg_day != _as_py_date(d):
+        it.setToolTip(
+            f"Filed under register day {reg_day.strftime('%d/%m/%Y')} — "
+            "double-click opens that day"
+        )
+    return it
 
 
 def _as_py_date(val) -> Optional[date]:

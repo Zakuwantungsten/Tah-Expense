@@ -20,6 +20,16 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from .audit_ops import record_operation_event
+from .chunked_upload_ops import (
+    ChunkedUploadError,
+    create_session as create_chunked_session,
+    discard_session as discard_chunked_session,
+    discard_sessions as discard_chunked_sessions,
+    parse_upload_ids,
+    read_completed_uploads,
+    session_status as chunked_session_status,
+    write_chunk as write_chunked_part,
+)
 from .dependencies import Authenticated, Manager, require_roles
 from .errors import ApiError
 from .receipt_evidence import (
@@ -118,6 +128,11 @@ class ReceiptStorageWrite(BaseModel):
 class ReceiptStorageProbe(BaseModel):
     path: str = Field(min_length=1, max_length=512)
     create: bool = False
+
+
+class ChunkedUploadCreate(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(gt=0)
 
 
 class ReceiptLinkBody(BaseModel):
@@ -1102,11 +1117,84 @@ async def get_link_candidates(
     return {"items": json_safe(items), "total": len(items)}
 
 
-async def _read_upload_batch(files: list[UploadFile]) -> list[tuple[str, bytes]]:
-    if not files:
-        raise ApiError(422, "files_required", "At least one file is required")
+def _chunk_owner(actor: dict[str, Any]) -> str:
+    return str(actor.get("_id") or actor.get("username") or "")
+
+
+def _chunked_api_error(exc: ChunkedUploadError) -> ApiError:
+    return ApiError(exc.status, exc.code, str(exc))
+
+
+@receipts.post("/uploads", status_code=status.HTTP_201_CREATED)
+async def post_chunked_upload_session(
+    body: ChunkedUploadCreate, request: Request, actor: DeskActor
+) -> dict[str, Any]:
+    """Open a chunked upload. No size cap: large files arrive in parts."""
+    db = _database(request)
+    base = await resolve_attachments_directory(_settings(request), db)
+    try:
+        return create_chunked_session(
+            base, filename=body.filename, size=body.size, owner=_chunk_owner(actor)
+        )
+    except ChunkedUploadError as exc:
+        raise _chunked_api_error(exc) from None
+    except OSError as exc:
+        raise ApiError(500, "storage_error", "Could not stage upload") from exc
+
+
+@receipts.get("/uploads/{upload_id}")
+async def get_chunked_upload_session(
+    upload_id: str, request: Request, actor: DeskActor
+) -> dict[str, Any]:
+    """Which parts the server already holds (for resume after a drop)."""
+    db = _database(request)
+    base = await resolve_attachments_directory(_settings(request), db)
+    try:
+        return chunked_session_status(base, upload_id, owner=_chunk_owner(actor))
+    except ChunkedUploadError as exc:
+        raise _chunked_api_error(exc) from None
+
+
+@receipts.put("/uploads/{upload_id}/chunks/{index}")
+async def put_chunked_upload_part(
+    upload_id: str, index: int, request: Request, actor: DeskActor
+) -> dict[str, Any]:
+    """Raw-body chunk (not multipart): streamed straight to the receipt disk."""
+    db = _database(request)
+    base = await resolve_attachments_directory(_settings(request), db)
+    try:
+        return await write_chunked_part(
+            base, upload_id, index, request.stream(), owner=_chunk_owner(actor)
+        )
+    except ChunkedUploadError as exc:
+        raise _chunked_api_error(exc) from None
+    except OSError as exc:
+        raise ApiError(500, "storage_error", "Could not write upload part") from exc
+
+
+@receipts.delete("/uploads/{upload_id}")
+async def delete_chunked_upload_session(
+    upload_id: str, request: Request, actor: DeskActor
+) -> dict[str, Any]:
+    db = _database(request)
+    base = await resolve_attachments_directory(_settings(request), db)
+    removed = discard_chunked_session(base, upload_id, owner=_chunk_owner(actor))
+    return {"discarded": removed}
+
+
+async def _read_upload_batch(
+    files: list[UploadFile] | None,
+    *,
+    upload_ids: str = "",
+    base: Any = None,
+    actor: dict[str, Any] | None = None,
+) -> tuple[list[tuple[str, bytes]], list[str]]:
+    """Multipart ``files`` and/or finished chunked ``upload_ids``.
+
+    Returns the uploads and the staged ids to discard once they are stored.
+    """
     uploads: list[tuple[str, bytes]] = []
-    for upload in files:
+    for upload in files or []:
         filename = upload.filename or "file"
         try:
             content = await upload.read()
@@ -1115,24 +1203,43 @@ async def _read_upload_batch(files: list[UploadFile]) -> list[tuple[str, bytes]]
         finally:
             await upload.close()
         uploads.append((filename, content))
-    return uploads
+    staged_ids: list[str] = []
+    if (upload_ids or "").strip():
+        try:
+            staged_ids = parse_upload_ids(upload_ids)
+            uploads.extend(
+                read_completed_uploads(
+                    base, staged_ids, owner=_chunk_owner(actor or {})
+                )
+            )
+        except ChunkedUploadError as exc:
+            raise _chunked_api_error(exc) from None
+        except OSError as exc:
+            raise ApiError(500, "storage_error", "Could not read staged upload") from exc
+    if not uploads:
+        raise ApiError(422, "files_required", "At least one file is required")
+    return uploads, staged_ids
 
 
 @receipts.post("/files/upload", status_code=status.HTTP_201_CREATED)
 async def post_receipt_files_early_upload(
     request: Request,
     actor: DeskActor,
-    files: list[UploadFile] = File(...),
+    files: list[UploadFile] | None = File(None),
     ownership: str = Form(""),
+    upload_ids: str = Form(""),
 ) -> dict[str, Any]:
     """Desk early drop — park unmatched files with no request/tx yet (atomic).
 
     Optional ``ownership`` stamps ``intended_ownership`` for person dossier / Inbox.
+    Files arrive as multipart ``files`` and/or chunked ``upload_ids``.
     """
-    uploads = await _read_upload_batch(files)
     await _require_receipt_storage(request)
     db = _database(request)
     base = await resolve_attachments_directory(_settings(request), db)
+    uploads, staged_ids = await _read_upload_batch(
+        files, upload_ids=upload_ids, base=base, actor=actor
+    )
     ensure_receipt_workspace(base)
     actor_id = _actor_oid(actor)
     intended, person_id = await resolve_intended_ownership(
@@ -1149,9 +1256,12 @@ async def post_receipt_files_early_upload(
             asked_of_person_id=person_id,
         )
     except ValueError as exc:
+        discard_chunked_sessions(base, staged_ids, owner=_chunk_owner(actor))
         raise ApiError(422, "invalid_attachment", str(exc)) from None
     except OSError as exc:
+        # Keep staged parts: a transient disk error can be retried without re-sending.
         raise ApiError(500, "storage_error", "Failed to store attachment") from exc
+    discard_chunked_sessions(base, staged_ids, owner=_chunk_owner(actor))
     await record_operation_event(
         db,
         action="receipt.park",
@@ -1177,15 +1287,18 @@ async def post_receipt_files_early_upload(
 async def post_receipt_upload_and_link(
     request: Request,
     actor: DeskActor,
-    files: list[UploadFile] = File(...),
+    files: list[UploadFile] | None = File(None),
     transaction_ids: str = Form(""),
     partial: bool = Form(False),
     partial_note: str = Form(""),
+    upload_ids: str = Form(""),
 ) -> dict[str, Any]:
-    """Atomic park + link for on-behalf uploads (rolls back parked files on link failure)."""
+    """Atomic park + link for on-behalf uploads (rolls back parked files on link failure).
+
+    Files arrive as multipart ``files`` and/or chunked ``upload_ids``.
+    """
     import json as _json
 
-    uploads = await _read_upload_batch(files)
     raw_ids = (transaction_ids or "").strip()
     parsed: list[str] = []
     if raw_ids.startswith("["):
@@ -1207,6 +1320,9 @@ async def post_receipt_upload_and_link(
     await _require_receipt_storage(request)
     db = _database(request)
     base = await resolve_attachments_directory(_settings(request), db)
+    uploads, staged_ids = await _read_upload_batch(
+        files, upload_ids=upload_ids, base=base, actor=actor
+    )
     ensure_receipt_workspace(base)
     try:
         result = await upload_and_link_receipt_files(
@@ -1220,9 +1336,11 @@ async def post_receipt_upload_and_link(
             source="desktop",
         )
     except ValueError as exc:
+        discard_chunked_sessions(base, staged_ids, owner=_chunk_owner(actor))
         raise ApiError(422, "invalid_upload_link", str(exc)) from None
     except OSError as exc:
         raise ApiError(500, "storage_error", "Failed to store attachment") from exc
+    discard_chunked_sessions(base, staged_ids, owner=_chunk_owner(actor))
 
     await record_operation_event(
         db,
@@ -1700,15 +1818,19 @@ async def get_record_files(
 async def post_records_upload(
     request: Request,
     actor: Manager,
-    files: list[UploadFile] = File(...),
+    files: list[UploadFile] | None = File(None),
     kind: str = Form(...),
     ref_key: str = Form(""),
     folder_id: str = Form(""),
     note: str = Form(""),
     file_date: str = Form(""),
+    upload_ids: str = Form(""),
 ) -> dict[str, Any]:
-    """Bulk file into Records under Item / Supplier / Separate / Custom."""
-    if not files:
+    """Bulk file into Records under Item / Supplier / Separate / Custom.
+
+    Files arrive as multipart ``files`` and/or chunked ``upload_ids``.
+    """
+    if not files and not (upload_ids or "").strip():
         raise ApiError(422, "files_required", "At least one file is required")
     await _require_receipt_storage(request)
     db = _database(request)
@@ -1730,17 +1852,11 @@ async def post_records_upload(
     note_clean = " ".join((note or "").split())[:2000]
     saved: list[dict[str, Any]] = []
     note_file: dict[str, Any] | None = None
+    uploads, staged_ids = await _read_upload_batch(
+        files, upload_ids=upload_ids, base=base, actor=actor
+    )
     try:
-        for upload in files:
-            filename = upload.filename or "file"
-            try:
-                content = await upload.read()
-            except Exception as exc:
-                raise ApiError(
-                    400, "read_failed", "Could not read uploaded file"
-                ) from exc
-            finally:
-                await upload.close()
+        for filename, content in uploads:
             try:
                 meta = await store_record_file_bytes(
                     db,
@@ -1750,10 +1866,12 @@ async def post_records_upload(
                     destination=destination,
                     actor_id=actor_id,
                     note="",
-                    claimed_content_type=upload.content_type,
+                    # Client MIME is ignored by validation (sniffed instead).
+                    claimed_content_type=None,
                     file_date=filed_on,
                 )
             except ValueError as exc:
+                discard_chunked_sessions(base, staged_ids, owner=_chunk_owner(actor))
                 raise ApiError(422, "invalid_attachment", str(exc)) from None
             except OSError as exc:
                 raise ApiError(
@@ -1791,6 +1909,7 @@ async def post_records_upload(
             except (ValueError, OSError):
                 # Files already stored — do not fail the whole upload for a note miss.
                 note_file = None
+        discard_chunked_sessions(base, staged_ids, owner=_chunk_owner(actor))
     except Exception as exc:
         if saved:
             rollback_ids = [str(m.get("id") or "") for m in saved if m.get("id")]

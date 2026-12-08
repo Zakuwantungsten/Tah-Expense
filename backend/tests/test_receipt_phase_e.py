@@ -111,14 +111,13 @@ def test_client_mime_ignored() -> None:
     assert out["content_type"] == "application/pdf"
 
 
-def test_oversized_rejected() -> None:
-    from app.attachment_ops import MAX_ATTACHMENT_BYTES
-
-    with pytest.raises(UploadSecurityError, match="maximum size"):
-        validate_receipt_upload(
-            "big.jpg",
-            b"\xff\xd8\xff" + b"x" * (MAX_ATTACHMENT_BYTES),
-        )
+def test_large_file_not_rejected_for_size() -> None:
+    # The old 25 MB cap is gone; big receipts arrive via chunked uploads.
+    checked = validate_receipt_upload(
+        "big.jpg",
+        b"\xff\xd8\xff" + b"x" * (40 * 1024 * 1024),
+    )
+    assert checked["content_type"] == "image/jpeg"
 
 
 def test_strip_jpeg_exif_removes_app1() -> None:

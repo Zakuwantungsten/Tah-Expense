@@ -37,6 +37,8 @@ from tahmeed.app_state import app_state
 from tahmeed.ui.widgets.circuit_geometry import CircuitChromeFrame
 from tahmeed.ui.widgets.loading_overlay import LoadingOverlay
 from tahmeed.ui.widgets.split_export_button import make_export_menu_btn
+from tahmeed.ui.widgets.multi_select_filter import MultiSelectFilterButton
+from tahmeed.services.accountant_service import encode_multi_filter
 from tahmeed.ui.widgets.export_runner import (
     ExportProgressTracker,
     attach_export_overlay,
@@ -210,6 +212,19 @@ def _input_ss() -> str:
         "  min-height: 32px; max-height: 32px; }"
         f"QLineEdit:focus, QComboBox:focus, QDateEdit:focus {{ border-color: {_BLUE}; }}"
         "QComboBox::drop-down { border: none; width: 20px; }"
+    )
+
+
+def _multi_btn_ss() -> str:
+    return (
+        "QPushButton {"
+        f"  border: 1px solid {_BORDER}; border-radius: 5px;"
+        f"  background: {_WHITE}; color: {_T1}; font-size: 12px;"
+        "  font-family:'Segoe UI'; padding: 0 22px 0 8px; text-align: left;"
+        "  min-height: 32px; max-height: 32px; }"
+        f"QPushButton:hover {{ border-color: {_BLUE}; }}"
+        f"QPushButton[active=\"true\"] {{ border-color: {_BLUE};"
+        f"  background: {_BLUE_L}; color: {_BLUE}; font-weight: 600; }}"
     )
 
 
@@ -510,18 +525,23 @@ class _FilterBar(QFrame):
         self._search.textChanged.connect(lambda *_: self.filter_changed.emit())
         hl.addWidget(self._search, 1)
 
-        self._truck_cb = QComboBox()
-        self._truck_cb.addItem("All Trucks")
+        # Searchable multi-selects (same checklist popup as the ▾ filters).
+        self._truck_cb = MultiSelectFilterButton(
+            "All Trucks", "trucks", title="Trucks", sort_kind="truck",
+        )
         self._truck_cb.setMinimumWidth(110)
-        self._truck_cb.setStyleSheet(_input_ss())
-        self._truck_cb.currentTextChanged.connect(lambda *_: self.filter_changed.emit())
+        self._truck_cb.setMaximumWidth(220)
+        self._truck_cb.setStyleSheet(_multi_btn_ss())
+        self._truck_cb.selection_changed.connect(self.filter_changed.emit)
         hl.addWidget(self._truck_cb)
 
-        self._cat_cb = QComboBox()
-        self._cat_cb.addItem("All Categories")
+        self._cat_cb = MultiSelectFilterButton(
+            "All Categories", "categories", title="Categories",
+        )
         self._cat_cb.setMinimumWidth(130)
-        self._cat_cb.setStyleSheet(_input_ss())
-        self._cat_cb.currentTextChanged.connect(lambda *_: self.filter_changed.emit())
+        self._cat_cb.setMaximumWidth(240)
+        self._cat_cb.setStyleSheet(_multi_btn_ss())
+        self._cat_cb.selection_changed.connect(self.filter_changed.emit)
         hl.addWidget(self._cat_cb)
 
         self._rcpt_cb = QComboBox()
@@ -605,8 +625,8 @@ class _FilterBar(QFrame):
         self._to_date.blockSignals(True)
         try:
             self._search.clear()
-            self._truck_cb.setCurrentIndex(0)
-            self._cat_cb.setCurrentIndex(0)
+            self._truck_cb.clear_selection()
+            self._cat_cb.clear_selection()
             self._rcpt_cb.setCurrentIndex(0)
             self._from_date.setDate(_MIN_FILTER_DATE)
             self._to_date.setDate(_MIN_FILTER_DATE)
@@ -620,37 +640,21 @@ class _FilterBar(QFrame):
         self.filters_cleared.emit()
 
     def populate_trucks(self, trucks: List[str]) -> None:
-        cur = self._truck_cb.currentText()
-        self._truck_cb.blockSignals(True)
-        self._truck_cb.clear()
-        self._truck_cb.addItem("All Trucks")
-        for t in trucks:
-            self._truck_cb.addItem(t)
-        idx = self._truck_cb.findText(cur)
-        self._truck_cb.setCurrentIndex(max(0, idx))
-        self._truck_cb.blockSignals(False)
+        self._truck_cb.set_values(trucks)
 
     def populate_categories(self, cats: List[str]) -> None:
-        cur = self._cat_cb.currentText()
-        self._cat_cb.blockSignals(True)
-        self._cat_cb.clear()
-        self._cat_cb.addItem("All Categories")
-        for c in cats:
-            self._cat_cb.addItem(c)
-        idx = self._cat_cb.findText(cur)
-        self._cat_cb.setCurrentIndex(max(0, idx))
-        self._cat_cb.blockSignals(False)
+        self._cat_cb.set_values(cats)
 
     def search_text(self) -> str:
         return self._search.text().strip()
 
     def truck_filter(self) -> str:
-        t = self._truck_cb.currentText()
-        return "" if t == "All Trucks" else t
+        """API ``truck`` value: "" (all), one plate, or a JSON list."""
+        return encode_multi_filter(self._truck_cb.selected())
 
     def category_filter(self) -> str:
-        c = self._cat_cb.currentText()
-        return "" if c == "All Categories" else c
+        """API ``category`` value: "" (all), one name, or a JSON list."""
+        return encode_multi_filter(self._cat_cb.selected())
 
     def receipt_filter(self) -> str:
         return self._rcpt_cb.currentData() or "all"
@@ -760,6 +764,13 @@ class MasterExpensesWidget(QWidget):
         self._loading = False
         self._scroll_loading = False
         self._filters_loaded = False
+        # FY combo years: fetched once (and on Refresh / year change), not on
+        # every search keystroke — /years scans every verified transaction.
+        self._years_loaded = False
+        # Newest initial/background load; a newer reload cancels them so
+        # superseded requests stop instead of queueing behind fresh ones.
+        self._load_task: Optional[asyncio.Future] = None
+        self._bg_task: Optional[asyncio.Future] = None
         self._reload_generation = 0
         self._import_in_flight = False
         self._export_in_flight = False
@@ -901,6 +912,7 @@ class MasterExpensesWidget(QWidget):
 
     def refresh(self) -> None:
         self._filters_loaded = False
+        self._years_loaded = False
         self._reset_and_load()
 
     def show_dates(self, start: date, end: date) -> None:
@@ -1002,9 +1014,20 @@ class MasterExpensesWidget(QWidget):
             # Cascade filters / range changed — distincts must be re-fetched.
             self._table.clear_column_value_cache()
         self._col_value_inflight.clear()
+        self._cancel_loads()
         self._table.clear_rows()
         self._update_status()
-        asyncio.ensure_future(self._load_initial(self._reload_generation))
+        self._load_task = asyncio.ensure_future(
+            self._load_initial(self._reload_generation)
+        )
+
+    def _cancel_loads(self) -> None:
+        """Stop superseded page / footer requests (client side + HTTP)."""
+        for task in (self._load_task, self._bg_task):
+            if task is not None and not task.done():
+                task.cancel()
+        self._load_task = None
+        self._bg_task = None
 
     def _update_status(self) -> None:
         filtered = bool(self._table.column_filters_for_query())
@@ -1308,9 +1331,11 @@ class MasterExpensesWidget(QWidget):
         try:
             from tahmeed.services.accountant_service import get_master_page
 
-            await self._reload_year_options()
-            if generation != self._reload_generation:
-                return
+            if not self._years_loaded:
+                await self._reload_year_options()
+                if generation != self._reload_generation:
+                    return
+                self._years_loaded = True
 
             kw = self._filter_kw()
             page = await get_master_page(
@@ -1328,7 +1353,11 @@ class MasterExpensesWidget(QWidget):
             self._count_lbl.setText(f"{page.total:,} records")
             self._update_status()
 
-            asyncio.ensure_future(self._load_background(generation, kw))
+            self._bg_task = asyncio.ensure_future(
+                self._load_background(generation, kw)
+            )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             if generation == self._reload_generation:
                 self._table.clear_rows()
@@ -1432,6 +1461,7 @@ class MasterExpensesWidget(QWidget):
             page = await get_master_page(
                 **kw, sort_field=self._sort_field,
                 sort_asc=self._sort_asc, limit=_SCROLL_CHUNK, skip=self._loaded,
+                include_total=False,  # total already known from first page
             )
             if gen != self._reload_generation:
                 return
@@ -1561,6 +1591,7 @@ class MasterExpensesWidget(QWidget):
 
             def _write(progress_cb) -> None:
                 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+                from openpyxl.utils import get_column_letter
 
                 wb = openpyxl.Workbook()
                 ws = wb.active
@@ -1695,7 +1726,7 @@ class MasterExpensesWidget(QWidget):
 
                 col_widths = [7, 10, 16, 35, 13, 20, 16, 14, 12, 14, 14, 14, 14]
                 for idx, w in enumerate(col_widths, 1):
-                    ws.column_dimensions[ws.cell(1, idx).column_letter].width = w
+                    ws.column_dimensions[get_column_letter(idx)].width = w
 
                 ws.freeze_panes = ws.cell(hdr_row + 1, 5)
                 if progress_cb:

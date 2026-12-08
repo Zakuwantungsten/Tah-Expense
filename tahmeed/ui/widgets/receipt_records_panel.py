@@ -41,8 +41,6 @@ from tahmeed.services.receipt_records_service import (
     create_custom_folder,
     delete_custom_folder,
     export_records_zip_fast,
-    format_records_upload_progress,
-    format_upload_mib,
     list_destinations,
     list_record_files,
     move_record_files,
@@ -50,6 +48,7 @@ from tahmeed.services.receipt_records_service import (
     rename_custom_folder,
     upload_record_files,
 )
+from tahmeed.services.chunked_transfer import RateMeter, format_bytes, format_eta
 from tahmeed.services.receipt_storage_service import trash_receipt_files
 from tahmeed.ui.accountant.date_filters import (
     style_calendar_popup,
@@ -1949,52 +1948,15 @@ class ReceiptRecordsPanel(QWidget):
         file_date = self._file_as.date().toString("yyyy-MM-dd")
         file_ym = self._file_as.date().toString("yyyy/MM")
         n = len(paths)
-        bytes_total = sum(
-            Path(p).stat().st_size for p in paths if Path(p).is_file()
-        )
-        bar_max = bytes_total if bytes_total > 0 else n
         with UploadBusy(
             self,
-            format_records_upload_progress(
-                0, n, 0, bytes_total, suffix=f"Browse folder …/{file_ym}/"
-            ),
+            f"Preparing {n} file(s)…\nBrowse folder …/{file_ym}/",
             title="Records upload",
             cancellable=True,
         ) as busy:
-            busy.update(
-                format_records_upload_progress(
-                    0, n, 0, bytes_total, suffix=f"Browse folder …/{file_ym}/"
-                ),
-                value=0,
-                maximum=bar_max,
+            on_progress = busy.transfer_callback(
+                suffix=f"Browse folder …/{file_ym}/"
             )
-
-            def on_progress(
-                files_done: int,
-                files_total: int,
-                bytes_done: int,
-                bytes_total_cb: int,
-                filename: str,
-            ) -> None:
-                busy.raise_if_cancelled()
-                maximum = bytes_total_cb if bytes_total_cb > 0 else files_total
-                value = (
-                    bytes_done
-                    if bytes_total_cb > 0
-                    else files_done
-                )
-                busy.update(
-                    format_records_upload_progress(
-                        files_done,
-                        files_total,
-                        bytes_done,
-                        bytes_total_cb,
-                        filename,
-                        suffix=f"Browse folder …/{file_ym}/",
-                    ),
-                    value=value,
-                    maximum=maximum,
-                )
 
             try:
                 result = await upload_record_files(
@@ -2145,6 +2107,8 @@ class ReceiptRecordsPanel(QWidget):
         ) as busy:
             busy.update("Listing files…", value=0, maximum=100)
 
+            rate_meter = RateMeter()
+
             def on_progress(
                 files_done: int,
                 files_total: int,
@@ -2153,7 +2117,8 @@ class ReceiptRecordsPanel(QWidget):
                 phase: str,
                 detail: str,
             ) -> None:
-                busy.raise_if_cancelled()
+                # No raise here: Cancel flows through should_cancel, and an
+                # exception inside a segment callback would count as "missing".
                 if phase == "listing":
                     busy.update("Listing files…", value=0, maximum=100)
                     return
@@ -2164,24 +2129,30 @@ class ReceiptRecordsPanel(QWidget):
                         maximum=max(files_total, 1),
                     )
                     return
+                # KiB keeps multi-GB totals inside Qt's 32-bit bar range.
+                if bytes_total > 0:
+                    value, maximum = bytes_done // 1024, max(1, bytes_total // 1024)
+                else:
+                    value, maximum = files_done, max(files_total, 1)
                 if phase == "done":
-                    maximum = bytes_total if bytes_total > 0 else max(files_total, 1)
-                    value = bytes_done if bytes_total > 0 else files_done
                     busy.update(
                         f"Saved {detail}\n"
-                        f"{files_done}/{files_total} files · {format_upload_mib(bytes_done)}",
+                        f"{files_done}/{files_total} files · {format_bytes(bytes_done)}",
                         value=value,
                         maximum=maximum,
                     )
                     return
-                maximum = bytes_total if bytes_total > 0 else max(files_total, 1)
-                value = bytes_done if bytes_total > 0 else files_done
-                left = max(0, (bytes_total or 0) - (bytes_done or 0))
+                rate = rate_meter.update(bytes_done)
+                line = f"{format_bytes(bytes_done)} of {format_bytes(bytes_total)}"
+                if rate > 1:
+                    line += f" · {format_bytes(rate)}/s"
+                    eta = format_eta(max(0, bytes_total - bytes_done) / rate)
+                    if eta:
+                        line += f" · {eta}"
                 busy.update(
                     f"Downloading {files_done}/{files_total} files"
                     + (f" · {detail}" if detail else "")
-                    + f"\n{format_upload_mib(bytes_done)} of "
-                    f"{format_upload_mib(bytes_total)} · {format_upload_mib(left)} left",
+                    + f"\n{line}",
                     value=value,
                     maximum=maximum,
                 )

@@ -75,8 +75,14 @@ class ExcelColumnFilterPopup(QFrame):
         sort_kind: str = "text",  # "text" | "number" | "date" | "truck"
         sort_only: bool = False,
         loading: bool = False,
+        show_sort: bool = True,
+        clear_label: str = "Clear Filter from Column",
     ):
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
+        # Toolbar multi-selects (Truck / Category) reuse this popup without
+        # the sort rows.
+        self._show_sort = bool(show_sort)
+        self._clear_label = clear_label
         self.setObjectName("excelColFilterPopup")
         self.setStyleSheet(
             "QFrame#excelColFilterPopup{"
@@ -86,10 +92,20 @@ class ExcelColumnFilterPopup(QFrame):
             " padding:5px 8px;font-size:12px;color:#111827;border-radius:4px;}"
             "QPushButton:hover{background:#F3F4F6;}"
         )
-        self._all_values = sorted(values, key=lambda v: (v.lower(), v))
-        self._current = set(current or [])
         self._column_label = column_label
         self._sort_kind = sort_kind
+        self._current = set(current or [])
+        self._all_values = self._sorted_values(values)
+        # Base (no-search) tick state for every value. Empty current filter =
+        # show-all mode → everything ticked. Survives search + async reloads.
+        self._state: dict = {
+            v: ((not self._current) or (v in self._current))
+            for v in self._all_values
+        }
+        # Ticks inside an active search (Excel: matches start ticked; Apply
+        # filters to the ticked matches only). Reset when the search changes.
+        self._search_state: dict = {}
+        self._touched = False
         self._sort_only = bool(sort_only)
         self._loading = bool(loading)
         self._hint: Optional[QLabel] = None
@@ -118,18 +134,19 @@ class ExcelColumnFilterPopup(QFrame):
         else:
             asc_lbl, desc_lbl = "Sort A → Z", "Sort Z → A"
 
-        sort_asc = QPushButton(f"  {asc_lbl}")
-        sort_asc.setCursor(Qt.PointingHandCursor)
-        sort_asc.clicked.connect(lambda: self._emit_sort(SORT_ASC))
-        root.addWidget(sort_asc)
+        if self._show_sort:
+            sort_asc = QPushButton(f"  {asc_lbl}")
+            sort_asc.setCursor(Qt.PointingHandCursor)
+            sort_asc.clicked.connect(lambda: self._emit_sort(SORT_ASC))
+            root.addWidget(sort_asc)
 
-        sort_desc = QPushButton(f"  {desc_lbl}")
-        sort_desc.setCursor(Qt.PointingHandCursor)
-        sort_desc.clicked.connect(lambda: self._emit_sort(SORT_DESC))
-        root.addWidget(sort_desc)
+            sort_desc = QPushButton(f"  {desc_lbl}")
+            sort_desc.setCursor(Qt.PointingHandCursor)
+            sort_desc.clicked.connect(lambda: self._emit_sort(SORT_DESC))
+            root.addWidget(sort_desc)
 
         if not self._sort_only:
-            clear_filter = QPushButton("  Clear Filter from Column")
+            clear_filter = QPushButton(f"  {self._clear_label}")
             clear_filter.setCursor(Qt.PointingHandCursor)
             clear_filter.setEnabled(bool(self._current))
             clear_filter.setStyleSheet(
@@ -165,7 +182,9 @@ class ExcelColumnFilterPopup(QFrame):
             self._select_all.setStyleSheet(
                 "QCheckBox{font-size:12px;color:#111827;padding:2px 4px;}"
             )
-            self._select_all.stateChanged.connect(self._on_select_all)
+            # ``clicked`` (not stateChanged): tristate cycling Unchecked →
+            # PartiallyChecked would otherwise never tick everything.
+            self._select_all.clicked.connect(self._on_select_all_clicked)
             root.addWidget(self._select_all)
 
             self._list = QListWidget()
@@ -176,7 +195,7 @@ class ExcelColumnFilterPopup(QFrame):
                 " color:#111827;background:#fff;}"
                 "QListWidget::item{padding:3px 6px;}"
             )
-            self._list.itemChanged.connect(self._sync_select_all_state)
+            self._list.itemChanged.connect(self._on_item_changed)
             root.addWidget(self._list, 1)
 
             btns = QHBoxLayout()
@@ -211,13 +230,53 @@ class ExcelColumnFilterPopup(QFrame):
             self._hint = None
             self._apply_btn = None
 
+    def _sorted_values(self, values) -> list:
+        vals = [str(v) for v in (values or []) if str(v).strip()]
+        if self._sort_kind == "number":
+            def _num(s: str):
+                try:
+                    return (0, float(s.replace(",", "").split()[-1]), s)
+                except (ValueError, IndexError):
+                    return (1, 0.0, s.lower())
+            return sorted(set(vals), key=_num)
+        return sorted(set(vals), key=lambda v: (v.lower(), v))
+
+    def _new_value_default(self, value: str) -> bool:
+        """Tick state for a value first seen after an async full-list load."""
+        if not self._touched:
+            return (not self._current) or (value in self._current)
+        # User already edited: keep their mode. Mostly-ticked = "all except…"
+        # (new values ticked); mostly-unticked = "only these…" (new unticked).
+        n_on = sum(1 for s in self._state.values() if s)
+        return n_on > len(self._state) - n_on
+
     def replace_values(self, values: set) -> None:
-        """Swap checklist values after an async load finishes."""
+        """Swap checklist values after an async load — keeps the user's ticks."""
         self._loading = False
-        self._all_values = sorted(values or [], key=lambda v: (v.lower(), v))
+        new_values = self._sorted_values(values)
+        state = {}
+        for v in new_values:
+            state[v] = self._state[v] if v in self._state else self._new_value_default(v)
+        self._state = state
+        self._all_values = new_values
         self._set_loading_ui(False)
-        self._refilter(self._search.text() if self._search else "")
+        self._refilter(self._search.text() if self._search else "", reset_search=False)
         self.adjustSize()
+
+    def _search_active(self) -> bool:
+        return bool(self._search is not None and self._search.text().strip())
+
+    def _visible_values(self) -> list:
+        if self._list is None:
+            return []
+        return [self._list.item(i).text() for i in range(self._list.count())]
+
+    def _record(self, value: str, checked: bool) -> None:
+        self._touched = True
+        if self._search_active():
+            self._search_state[value] = checked
+        else:
+            self._state[value] = checked
 
     def _set_loading_ui(self, loading: bool) -> None:
         # Keep checklist / Apply / search usable on seed values while the
@@ -233,7 +292,7 @@ class ExcelColumnFilterPopup(QFrame):
             else:
                 self._hint.setText(f"{len(self._all_values)} value(s) in this table")
         if self._apply_btn is not None:
-            self._apply_btn.setEnabled(True)
+            self._apply_btn.setEnabled(bool(self._checked()))
         if self._search is not None:
             self._search.setEnabled(True)
         if self._select_all is not None:
@@ -254,73 +313,110 @@ class ExcelColumnFilterPopup(QFrame):
             return
         self._list.blockSignals(True)
         for i in range(self._list.count()):
-            self._list.item(i).setCheckState(Qt.Unchecked)
+            it = self._list.item(i)
+            it.setCheckState(Qt.Unchecked)
+            self._record(it.text(), False)
         self._list.blockSignals(False)
-        self._select_all.blockSignals(True)
-        self._select_all.setCheckState(Qt.Unchecked)
-        self._select_all.blockSignals(False)
+        self._sync_select_all_state()
 
-    def _on_select_all(self, state: object) -> None:
-        # PySide6 may emit CheckState; int(Qt.Checked) raises TypeError.
-        checked = state == Qt.Checked or state == getattr(Qt.Checked, "value", 2)
+    def _on_select_all_clicked(self, *_args) -> None:
+        """Tick every visible value, or untick them all if all are ticked."""
+        if self._list is None or self._list.count() == 0:
+            self._sync_select_all_state()
+            return
+        all_on = all(
+            self._list.item(i).checkState() == Qt.Checked
+            for i in range(self._list.count())
+        )
+        target = Qt.Unchecked if all_on else Qt.Checked
         self._list.blockSignals(True)
         for i in range(self._list.count()):
-            self._list.item(i).setCheckState(
-                Qt.Checked if checked else Qt.Unchecked
-            )
+            it = self._list.item(i)
+            it.setCheckState(target)
+            self._record(it.text(), target == Qt.Checked)
         self._list.blockSignals(False)
+        self._sync_select_all_state()
+
+    def _on_item_changed(self, item: QListWidgetItem) -> None:
+        self._record(item.text(), item.checkState() == Qt.Checked)
+        self._sync_select_all_state()
 
     def _sync_select_all_state(self, *_args) -> None:
-        if self._list.count() == 0:
+        if self._list is None or self._select_all is None:
             return
+        n = self._list.count()
         n_checked = sum(
-            1 for i in range(self._list.count())
+            1 for i in range(n)
             if self._list.item(i).checkState() == Qt.Checked
         )
         self._select_all.blockSignals(True)
-        if n_checked == 0:
+        if n == 0 or n_checked == 0:
             self._select_all.setCheckState(Qt.Unchecked)
-        elif n_checked == self._list.count():
+        elif n_checked == n:
             self._select_all.setCheckState(Qt.Checked)
         else:
             self._select_all.setCheckState(Qt.PartiallyChecked)
         self._select_all.blockSignals(False)
+        if self._apply_btn is not None:
+            # Excel disables OK when nothing is ticked (it would mean "no rows").
+            self._apply_btn.setEnabled(bool(self._result()))
 
-    def _refilter(self, text: str = "") -> None:
+    def _refilter(self, text: str = "", *, reset_search: bool = True) -> None:
         if self._sort_only or self._list is None:
             return
-        needle = (text or self._search.text() or "").strip().lower()
+        needle = (text or "").strip().lower()
+        if reset_search:
+            self._search_state = {}
         self._list.blockSignals(True)
         self._list.clear()
         for val in self._all_values:
-            if needle and needle not in val.lower():
+            if needle and not self._matches_search(needle, val):
                 continue
+            if needle:
+                # Excel: every search match starts ticked.
+                checked = self._search_state.get(val, True)
+            else:
+                checked = self._state.get(val, True)
             it = QListWidgetItem(val)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            # Empty current = show-all mode → pre-check everything.
-            checked = (not self._current) or (val in self._current)
             it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
             self._list.addItem(it)
         self._list.blockSignals(False)
         self._sync_select_all_state()
 
+    def _matches_search(self, needle: str, value: str) -> bool:
+        """Substring match; amount columns ignore thousands separators.
+
+        ``1650000``, ``1,650,000`` and ``1650`` all find ``-1,650,000``.
+        """
+        if needle in value.lower():
+            return True
+        if self._sort_kind != "number":
+            return False
+        digits = needle.replace(",", "").replace(" ", "")
+        if not digits:
+            return False
+        return digits in value.lower().replace(",", "").replace(" ", "")
+
+    def _result(self) -> set:
+        """Values the filter keeps, exactly as the user sees them ticked."""
+        if self._search_active():
+            # Excel: Apply during a search keeps only the ticked matches.
+            return {
+                v for v in self._visible_values()
+                if self._search_state.get(v, True)
+            }
+        return {v for v, on in self._state.items() if on}
+
     def _checked(self) -> set:
-        if self._list is None:
-            return set()
-        # Preserve hidden (search-filtered-out) prior selections, sync visible.
-        result = set(self._current) if self._current else set(self._all_values)
-        for i in range(self._list.count()):
-            it = self._list.item(i)
-            if it.checkState() == Qt.Checked:
-                result.add(it.text())
-            else:
-                result.discard(it.text())
-        return result
+        return self._result() if self._list is not None else set()
 
     def _on_apply(self) -> None:
         checked = self._checked()
-        # All values selected → treat as no filter (show all).
-        if checked >= set(self._all_values):
+        if not checked:
+            return  # Apply is disabled; never turn "nothing ticked" into "show all"
+        # Every value ticked → no filter (show all).
+        if not self._search_active() and checked >= set(self._all_values):
             self.applied.emit(set())
         else:
             self.applied.emit(checked)

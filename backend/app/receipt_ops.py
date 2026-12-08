@@ -20,7 +20,7 @@ from urllib import request as urlrequest
 from bson import ObjectId
 
 from .attachment_ops import (
-    MAX_ATTACHMENT_BYTES,
+    QUARANTINE_COPY_MAX_BYTES,
     allowed_extension,
     attachments_root,
     safe_name,
@@ -476,7 +476,7 @@ async def quarantine_rejected_upload(
     stored_name = f"{file_id}_{safe}"
     dest = workspace["quarantine"] / stored_name
     try:
-        dest.write_bytes(content[: MAX_ATTACHMENT_BYTES + 1])
+        dest.write_bytes(content[: QUARANTINE_COPY_MAX_BYTES + 1])
     except OSError:
         dest = workspace["quarantine"] / f"{file_id}.bin"
         try:

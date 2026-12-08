@@ -8651,6 +8651,7 @@ def _export_afritrack_xlsx(
         raise RuntimeError("openpyxl is required for Excel export.")
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
 
     wb = Workbook()
     ws = wb.active
@@ -8675,7 +8676,7 @@ def _export_afritrack_xlsx(
 
     col_widths_ch = [6, 16, 10, 12, 10, 10, 15, 15, 10, 20]
     for c, w in enumerate(col_widths_ch, 1):
-        ws.column_dimensions[ws.cell(1, c).column_letter].width = w
+        ws.column_dimensions[get_column_letter(c)].width = w
 
     # header row
     ws.row_dimensions[1].height = 34
@@ -10724,6 +10725,7 @@ def _export_comesa_xlsx(path: str, recs: List[dict]) -> None:
         raise RuntimeError("openpyxl is required for Excel export.")
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
 
     wb = Workbook()
     ws = wb.active
@@ -10738,7 +10740,7 @@ def _export_comesa_xlsx(path: str, recs: List[dict]) -> None:
 
     col_widths = [6, 30, 14, 14, 16, 16, 14, 12]
     for c, w in enumerate(col_widths, 1):
-        ws.column_dimensions[ws.cell(1, c).column_letter].width = w
+        ws.column_dimensions[get_column_letter(c)].width = w
 
     ws.row_dimensions[1].height = 30
     hdrs = ["S/NO", "NAME", "CARD NO.", "VALID FROM", "VALID TO",
@@ -10782,6 +10784,7 @@ def _export_third_party_xlsx(path: str, recs: List[dict]) -> None:
         raise RuntimeError("openpyxl is required for Excel export.")
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
 
     wb = Workbook()
     ws = wb.active
@@ -10798,7 +10801,7 @@ def _export_third_party_xlsx(path: str, recs: List[dict]) -> None:
 
     col_widths = [6, 30, 16, 14, 14, 16, 12, 10]
     for c, w in enumerate(col_widths, 1):
-        ws.column_dimensions[ws.cell(1, c).column_letter].width = w
+        ws.column_dimensions[get_column_letter(c)].width = w
 
     ws.row_dimensions[1].height = 30
     hdrs = ["S/NO", "NAME", "REG. NO.", "PREMIUM", "VAT 18%",

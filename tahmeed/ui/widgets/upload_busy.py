@@ -271,6 +271,24 @@ class UploadBusy:
         self._dlg.setLabelText(message)
         self._pump()
 
+    def transfer_callback(self, *, verb: str = "Uploading", suffix: str = ""):
+        """``on_progress`` for chunked transfers: MB done · speed · time left."""
+        from tahmeed.services.chunked_transfer import (
+            format_transfer_progress,
+            progress_bar_values,
+        )
+
+        def _on_progress(snap) -> None:
+            value, maximum = progress_bar_values(snap)
+            text = format_transfer_progress(snap, verb=verb)
+            self.update(
+                f"{text}\n{suffix}" if suffix else text,
+                value=value,
+                maximum=maximum,
+            )
+
+        return _on_progress
+
     def close(self) -> None:
         self._closing = True
         if self._cancellable:

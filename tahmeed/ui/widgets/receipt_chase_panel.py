@@ -75,7 +75,6 @@ from tahmeed.ui.dialogs.confirm_dialog import ask_confirm
 from tahmeed.ui.dialogs.inbox_linked_entries_dialog import InboxLinkedEntriesDialog
 from tahmeed.ui.dialogs.person_receipt_dossier_dialog import PersonReceiptDossierDialog
 from tahmeed.services.receipt_records_service import (
-    format_records_upload_progress,
     upload_record_files,
 )
 from tahmeed.ui.dialogs.receipt_upload_destination_dialog import (
@@ -2464,24 +2463,46 @@ class ReceiptChasePanel(QWidget):
         )
         if not ok:
             return
-        show_widget_loading(self, f"Uploading {n_files} file(s)…")
         try:
-            result = await upload_and_link_files(
-                paths, tx_ids, partial=partial, partial_note=note
+            result = await self._run_upload_with_progress(
+                "Receipt upload",
+                paths,
+                lambda on_progress, should_cancel: upload_and_link_files(
+                    paths,
+                    tx_ids,
+                    partial=partial,
+                    partial_note=note,
+                    on_progress=on_progress,
+                    should_cancel=should_cancel,
+                ),
             )
-            linked = int(result.get("linked") or 0)
-            msg = (
-                f"Uploaded {n_files} file(s) · {linked} link(s) "
-                f"across {n_rows} row(s)"
-            )
-            self._toast_success(msg)
-            await self.refresh_all()
-            if self._main_drill_day is not None and table is self._main_entries:
-                await self._load_main_day_entries(self._main_drill_day)
+        except (UploadCancelled, InterruptedError):
+            self._toast_error("Upload cancelled — nothing from this batch was kept.")
+            return
         except Exception as exc:
             self._toast_error(f"Upload failed: {exc}")
-        finally:
-            hide_widget_loading(self)
+            return
+        linked = int(result.get("linked") or 0)
+        self._toast_success(
+            f"Uploaded {n_files} file(s) · {linked} link(s) across {n_rows} row(s)"
+        )
+        await self.refresh_all()
+        if self._main_drill_day is not None and table is self._main_entries:
+            await self._load_main_day_entries(self._main_drill_day)
+
+    async def _run_upload_with_progress(self, title: str, paths: list[str], start):
+        """Run ``start(on_progress, should_cancel)`` under a progress dialog.
+
+        Shows files, MB sent of total, speed and time left; Cancel aborts and
+        the service discards anything already staged.
+        """
+        n = len(paths)
+        with UploadBusy(
+            self, f"Preparing {n} file(s)…", title=title, cancellable=True
+        ) as busy:
+            return await busy.await_or_cancel(
+                start(busy.transfer_callback(), busy.should_cancel)
+            )
 
     async def _waive_selected_entries(self, table: QTableWidget) -> None:
         rows = self._selected_entries_from_table(table)
@@ -4000,9 +4021,21 @@ class ReceiptChasePanel(QWidget):
         )
         if not ok:
             return
-        show_widget_loading(self, f"Parking {n} file(s)…")
         try:
-            result = await upload_parked_files(paths, ownership=ownership)
+            try:
+                result = await self._run_upload_with_progress(
+                    "Park in Inbox",
+                    paths,
+                    lambda on_progress, should_cancel: upload_parked_files(
+                        paths,
+                        ownership=ownership,
+                        on_progress=on_progress,
+                        should_cancel=should_cancel,
+                    ),
+                )
+            except (UploadCancelled, InterruptedError):
+                self._toast_error("Upload cancelled — nothing from this batch was kept.")
+                return
             total = int(result.get("total") or n)
             stamped = str(result.get("intended_ownership") or ownership or "").strip()
             msg = f"Parked {total} file(s) in Inbox"
@@ -4017,8 +4050,6 @@ class ReceiptChasePanel(QWidget):
             await self._load_compliance()
         except Exception as exc:
             self._toast_error(f"Park failed: {exc}")
-        finally:
-            hide_widget_loading(self)
 
     async def _main_upload(self) -> None:
         """Main-tab multi-upload: park in Receipts and/or file to Records."""
@@ -4085,9 +4116,23 @@ class ReceiptChasePanel(QWidget):
             return
 
         if choice.mode == "park":
-            show_widget_loading(self, f"Uploading {n} file(s)…")
             try:
-                result = await upload_parked_files(paths, ownership=ownership)
+                try:
+                    result = await self._run_upload_with_progress(
+                        "Receipts upload",
+                        paths,
+                        lambda on_progress, should_cancel: upload_parked_files(
+                            paths,
+                            ownership=ownership,
+                            on_progress=on_progress,
+                            should_cancel=should_cancel,
+                        ),
+                    )
+                except (UploadCancelled, InterruptedError):
+                    self._toast_error(
+                        "Upload cancelled — nothing from this batch was kept."
+                    )
+                    return
                 total = int(result.get("total") or n)
                 stamped = str(
                     result.get("intended_ownership") or ownership or ""
@@ -4110,47 +4155,15 @@ class ReceiptChasePanel(QWidget):
                 self._toast_error(f"Upload failed: {exc}")
             except Exception as exc:
                 self._toast_error(f"Upload failed: {exc}")
-            finally:
-                hide_widget_loading(self)
             return
 
-        bytes_total = sum(
-            Path(p).stat().st_size for p in paths if Path(p).is_file()
-        )
-        bar_max = bytes_total if bytes_total > 0 else n
         with UploadBusy(
             self,
-            format_records_upload_progress(0, n, 0, bytes_total),
+            f"Preparing {n} file(s)…",
             title="Records upload",
             cancellable=True,
         ) as busy:
-            busy.update(
-                format_records_upload_progress(0, n, 0, bytes_total),
-                value=0,
-                maximum=bar_max,
-            )
-
-            def on_progress(
-                files_done: int,
-                files_total: int,
-                bytes_done: int,
-                bytes_total_cb: int,
-                filename: str,
-            ) -> None:
-                busy.raise_if_cancelled()
-                maximum = bytes_total_cb if bytes_total_cb > 0 else files_total
-                value = bytes_done if bytes_total_cb > 0 else files_done
-                busy.update(
-                    format_records_upload_progress(
-                        files_done,
-                        files_total,
-                        bytes_done,
-                        bytes_total_cb,
-                        filename,
-                    ),
-                    value=value,
-                    maximum=maximum,
-                )
+            on_progress = busy.transfer_callback()
 
             try:
                 result = await upload_record_files(
@@ -4838,24 +4851,34 @@ class ReceiptChasePanel(QWidget):
         )
         if not ok:
             return
-        show_widget_loading(self, f"Uploading {n_files} file(s)…")
         try:
-            result = await upload_and_link_files(
-                paths, tx_ids, partial=partial, partial_note=note
+            result = await self._run_upload_with_progress(
+                "Receipt upload",
+                paths,
+                lambda on_progress, should_cancel: upload_and_link_files(
+                    paths,
+                    tx_ids,
+                    partial=partial,
+                    partial_note=note,
+                    on_progress=on_progress,
+                    should_cancel=should_cancel,
+                ),
             )
-            linked = int(result.get("linked") or 0)
-            self._toast_success(
-                f"On-behalf upload · {n_files} file(s) · {linked} link(s) "
-                f"× {n_rows} row(s)"
-            )
-            for rid in self._selected_request_ids():
-                self._request_checked_ids.discard(rid)
-            await self.refresh_all()
-            self._refresh_request_sel_hint()
+        except (UploadCancelled, InterruptedError):
+            self._toast_error("Upload cancelled — nothing from this batch was kept.")
+            return
         except Exception as exc:
             self._toast_error(f"Upload failed: {exc}")
-        finally:
-            hide_widget_loading(self)
+            return
+        linked = int(result.get("linked") or 0)
+        self._toast_success(
+            f"On-behalf upload · {n_files} file(s) · {linked} link(s) "
+            f"× {n_rows} row(s)"
+        )
+        for rid in self._selected_request_ids():
+            self._request_checked_ids.discard(rid)
+        await self.refresh_all()
+        self._refresh_request_sel_hint()
 
     def _copy_request_line(self) -> None:
         rows = self._selected_request_rows()

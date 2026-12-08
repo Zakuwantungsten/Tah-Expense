@@ -184,6 +184,20 @@ class FakeTransactions:
                             bucket["zmw"] += amt
                         bucket["count"] += 1
                     docs = list(buckets.values())
+                elif isinstance(group.get("_id"), dict) and "$cond" in group["_id"]:
+                    # Master ▾ ITEM: item, else category_name.
+                    names = {
+                        (d.get("item") or d.get("category_name")) for d in docs
+                    }
+                    docs = [{"_id": n} for n in names if n]
+                elif isinstance(group.get("_id"), dict) and set(group["_id"]) == {
+                    "c", "a", "u",
+                }:
+                    keys = {
+                        (d.get("currency"), d.get("amount"), d.get("amount_usd"))
+                        for d in docs
+                    }
+                    docs = [{"_id": {"c": c, "a": a, "u": u}} for c, a, u in keys]
                 else:
                     # years pipeline: group by year id
                     years = sorted(
@@ -594,3 +608,32 @@ def test_master_bulk_patch_heterogeneous_updates() -> None:
     assert any(
         e["action"] == "txn.master_update_bulk_patch" for e in events.documents
     )
+
+
+def test_master_scroll_page_skips_count() -> None:
+    """Scroll pages pass include_total=false: no count_documents round-trip."""
+    collection = FakeTransactions([_verified(), _verified()])
+    calls: list = []
+    original = collection.count_documents
+
+    async def _counting(query, limit=None):
+        calls.append(query)
+        return await original(query, limit=limit)
+
+    collection.count_documents = _counting  # type: ignore[method-assign]
+    app = _app(collection)
+    app.dependency_overrides[current_user] = lambda: _manager()
+
+    with TestClient(app) as client:
+        first = client.get("/v1/accountant/master", params={"year": 2026})
+        n_first = len(calls)
+        scroll = client.get(
+            "/v1/accountant/master",
+            params={"year": 2026, "skip": 1, "include_total": "false"},
+        )
+
+    assert first.json()["total"] == 2
+    assert n_first >= 1
+    assert "total" not in scroll.json()
+    assert len(scroll.json()["items"]) == 1
+    assert len(calls) == n_first
