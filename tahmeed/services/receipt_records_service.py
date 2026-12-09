@@ -203,6 +203,7 @@ async def upload_record_files(
 
     from tahmeed.services.chunked_transfer import (
         TransferProgress,
+        progress_heartbeat,
         stage_files,
         staged_form,
     )
@@ -245,34 +246,35 @@ async def upload_record_files(
     committed = False
     progress.set_phase("finishing")
     try:
-        for index, group in enumerate(groups):
-            if _cancelled():
-                raise InterruptedError("Upload cancelled")
-            last = index == len(groups) - 1
-            result = await api_client.request(
-                "POST",
-                "v1/receipts/records/upload",
-                data={
-                    "kind": kind,
-                    "ref_key": ref_key or "",
-                    "folder_id": folder_id or "",
-                    # Note only with the last group: a mid-batch failure never
-                    # leaves a note without its companions.
-                    "note": note_clean if last else "",
-                    "file_date": filed,
-                    "upload_ids": staged_form(group),
-                },
-                timeout=httpx.Timeout(600.0, connect=10.0),
-            )
-            destination = dict(result.get("destination") or destination)
-            filed = str(result.get("file_date") or filed)
-            if result.get("note_file"):
-                note_file = dict(result["note_file"])
-            for meta in result.get("files") or []:
-                saved_files.append(meta)
-                fid = str(meta.get("id") or "").strip()
-                if fid:
-                    saved_ids.append(fid)
+        async with progress_heartbeat(progress):
+            for index, group in enumerate(groups):
+                if _cancelled():
+                    raise InterruptedError("Upload cancelled")
+                last = index == len(groups) - 1
+                result = await api_client.request(
+                    "POST",
+                    "v1/receipts/records/upload",
+                    data={
+                        "kind": kind,
+                        "ref_key": ref_key or "",
+                        "folder_id": folder_id or "",
+                        # Note only with the last group: a mid-batch failure never
+                        # leaves a note without its companions.
+                        "note": note_clean if last else "",
+                        "file_date": filed,
+                        "upload_ids": staged_form(group),
+                    },
+                    timeout=httpx.Timeout(600.0, connect=10.0),
+                )
+                destination = dict(result.get("destination") or destination)
+                filed = str(result.get("file_date") or filed)
+                if result.get("note_file"):
+                    note_file = dict(result["note_file"])
+                for meta in result.get("files") or []:
+                    saved_files.append(meta)
+                    fid = str(meta.get("id") or "").strip()
+                    if fid:
+                        saved_ids.append(fid)
         committed = True
     finally:
         if not committed:

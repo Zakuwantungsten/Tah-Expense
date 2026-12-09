@@ -380,7 +380,11 @@ async def _post_receipt_upload(
     """
     import httpx
 
-    from tahmeed.services.chunked_transfer import stage_files, staged_form
+    from tahmeed.services.chunked_transfer import (
+        progress_heartbeat,
+        stage_files,
+        staged_form,
+    )
 
     from pathlib import Path
 
@@ -417,13 +421,14 @@ async def _post_receipt_upload(
     if progress is not None:
         progress.set_phase("finishing")
     try:
-        result = await api_client.request(
-            "POST",
-            path,
-            data={**data, "upload_ids": staged_form(upload_ids)},
-            # Server reads + validates + stores every file in this call.
-            timeout=httpx.Timeout(600.0, connect=10.0),
-        )
+        async with progress_heartbeat(progress):
+            result = await api_client.request(
+                "POST",
+                path,
+                data={**data, "upload_ids": staged_form(upload_ids)},
+                # Server reads + validates + stores every file in this call.
+                timeout=httpx.Timeout(600.0, connect=10.0),
+            )
     except Exception:
         await uploader.discard_all()
         raise

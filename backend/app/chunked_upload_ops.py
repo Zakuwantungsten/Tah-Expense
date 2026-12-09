@@ -19,6 +19,7 @@ processes and consecutive chunks may land on different workers.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -39,6 +40,8 @@ DISK_HEADROOM_BYTES = 512 * 1024 * 1024
 _META = "meta.json"
 _DATA = "data.part"
 _CHUNKS = "chunks"
+# Buffer this much of a chunk body before each (threaded) disk write.
+_WRITE_BATCH = 1024 * 1024
 
 
 class ChunkedUploadError(ValueError):
@@ -209,8 +212,14 @@ async def write_chunk(
     want = expected_chunk_length(meta, index)
     offset = index * int(meta["chunk_size"])
     got = 0
-    with (folder / _DATA).open("r+b") as handle:
-        handle.seek(offset)
+    # Disk writes + fsync run in a worker thread: done inline they block the
+    # event loop, stalling every other parallel chunk (and request) on this
+    # worker until the disk catches up.
+    handle = await asyncio.to_thread((folder / _DATA).open, "r+b")
+    try:
+        await asyncio.to_thread(handle.seek, offset)
+        pending: list[bytes] = []
+        pending_len = 0
         async for piece in body:
             if not piece:
                 continue
@@ -220,9 +229,21 @@ async def write_chunk(
                     f"Chunk {index} is larger than expected ({want} bytes)",
                     code="bad_chunk_length",
                 )
-            handle.write(piece)
-        handle.flush()
-        os.fsync(handle.fileno())
+            pending.append(piece)
+            pending_len += len(piece)
+            if pending_len >= _WRITE_BATCH:
+                await asyncio.to_thread(handle.write, b"".join(pending))
+                pending, pending_len = [], 0
+        if pending:
+            await asyncio.to_thread(handle.write, b"".join(pending))
+
+        def _sync() -> None:
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        await asyncio.to_thread(_sync)
+    finally:
+        await asyncio.to_thread(handle.close)
     if got != want:
         raise ChunkedUploadError(
             f"Chunk {index} arrived incomplete ({got} of {want} bytes)",
@@ -230,8 +251,11 @@ async def write_chunk(
         )
     # Marker written only after the bytes are durable: a crash mid-write
     # leaves the chunk "missing" so the client simply resends it.
-    (folder / _CHUNKS / str(index)).write_bytes(b"")
-    os.utime(folder, None)
+    def _mark() -> None:
+        (folder / _CHUNKS / str(index)).write_bytes(b"")
+        os.utime(folder, None)
+
+    await asyncio.to_thread(_mark)
     return {"index": index, "bytes": got}
 
 

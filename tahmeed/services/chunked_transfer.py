@@ -22,6 +22,7 @@ Download
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -40,7 +41,11 @@ DOWNLOAD_SEGMENT = 4 * 1024 * 1024
 _SLICE = 256 * 1024
 _MAX_ATTEMPTS = 5
 _RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 520, 522, 523, 524})
-_CHUNK_TIMEOUT = httpx.Timeout(180.0, connect=10.0)
+# A part whose bytes stop moving (write) or whose reply never comes (read) is
+# abandoned and resent quickly instead of freezing the bar for minutes.
+_CHUNK_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=60.0, pool=60.0)
+# Longest shown filename in progress text (middle-elided beyond this).
+_NAME_MAX = 36
 _sleep = asyncio.sleep  # retry back-off (tests patch this)
 
 
@@ -56,6 +61,11 @@ class TransferSnapshot:
     current: str = ""
     rate_bps: float = 0.0
     phase: str = "uploading"  # uploading | finishing | downloading | done
+    # Parts fully sent whose server reply has not arrived yet.
+    awaiting_server: int = 0
+    # Seconds since bytes last moved (uploading) or since the phase began.
+    idle_seconds: float = 0.0
+    phase_seconds: float = 0.0
 
     @property
     def eta_seconds(self) -> float | None:
@@ -93,6 +103,9 @@ class TransferProgress:
         self._last_emit = 0.0
         self._samples: deque[tuple[float, int]] = deque()
         self.callback_error: BaseException | None = None
+        self.awaiting_server = 0
+        self._last_bytes_at = time.monotonic()
+        self._phase_started = self._last_bytes_at
 
     def rate_bps(self) -> float:
         now = time.monotonic()
@@ -114,14 +127,24 @@ class TransferProgress:
             current=self.current,
             rate_bps=self.rate_bps(),
             phase=self.phase,
+            awaiting_server=self.awaiting_server,
+            idle_seconds=max(0.0, time.monotonic() - self._last_bytes_at),
+            phase_seconds=max(0.0, time.monotonic() - self._phase_started),
         )
 
     def add_bytes(self, delta: int, *, current: str = "") -> None:
         self.bytes_done = max(0, self.bytes_done + int(delta))
         if current:
             self.current = current
-        self._samples.append((time.monotonic(), self.bytes_done))
+        self._last_bytes_at = time.monotonic()
+        self._samples.append((self._last_bytes_at, self.bytes_done))
         self.emit()
+
+    def part_sent(self) -> None:
+        self.awaiting_server += 1
+
+    def part_settled(self) -> None:
+        self.awaiting_server = max(0, self.awaiting_server - 1)
 
     def file_finished(self, name: str = "") -> None:
         self.files_done = min(self.files_total, self.files_done + 1)
@@ -130,6 +153,8 @@ class TransferProgress:
         self.emit(force=True)
 
     def set_phase(self, phase: str, *, current: str = "") -> None:
+        if phase != self.phase:
+            self._phase_started = time.monotonic()
         self.phase = phase
         if current:
             self.current = current
@@ -147,6 +172,28 @@ class TransferProgress:
         except BaseException as exc:  # e.g. UploadCancelled from the dialog
             if self.callback_error is None:
                 self.callback_error = exc
+
+
+@contextlib.asynccontextmanager
+async def progress_heartbeat(progress: TransferProgress | None, interval: float = 1.0):
+    """Re-emit progress every *interval* s so speed / wait timers stay live
+    even while no bytes move (server confirming a part, saving the batch)."""
+    if progress is None:
+        yield
+        return
+
+    async def _beat() -> None:
+        while True:
+            await asyncio.sleep(interval)
+            progress.emit(force=True)
+
+    task = asyncio.create_task(_beat())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
 
 
 class RateMeter:
@@ -188,11 +235,48 @@ def format_eta(seconds: float | None) -> str:
     return f"about {h} h {m:02d} min left"
 
 
+def elide_name(name: str, limit: int = _NAME_MAX) -> str:
+    """Middle-elide long filenames so progress text stays on one line."""
+    name = str(name or "")
+    if len(name) <= limit:
+        return name
+    keep = limit - 1
+    head = (keep + 1) // 2
+    return f"{name[:head]}…{name[len(name) - (keep - head):]}"
+
+
+def _wait_text(seconds: float) -> str:
+    s = int(seconds)
+    if s < 60:
+        return f"{s} s"
+    return f"{s // 60} min {s % 60:02d} s"
+
+
+# Bytes idle this long with parts unconfirmed → say we are waiting, not "1 s left".
+_WAIT_AFTER = 2.0
+
+
 def format_transfer_progress(snap: TransferSnapshot, *, verb: str = "Uploading") -> str:
     """Two lines: which file, then MB done / total · speed · time left."""
+    waiting = (
+        snap.phase == "uploading"
+        and snap.awaiting_server > 0
+        and snap.idle_seconds >= _WAIT_AFTER
+    )
     if snap.phase == "finishing":
         head = f"Saving {snap.files_total} file(s) on the server…"
-    elif snap.phase == "done":
+        size = f"{format_bytes(snap.bytes_done)} of {format_bytes(snap.bytes_total)}"
+        if snap.phase_seconds >= _WAIT_AFTER:
+            size += f" · {_wait_text(snap.phase_seconds)}"
+        return f"{head}\n{size}"
+    if waiting:
+        head = "Waiting for the server to confirm…"
+        size = (
+            f"{format_bytes(snap.bytes_done)} of {format_bytes(snap.bytes_total)}"
+            f" · waiting {_wait_text(snap.idle_seconds)}"
+        )
+        return f"{head}\n{size}"
+    if snap.phase == "done":
         head = f"Done · {snap.files_total} file(s)"
     else:
         head = verb
@@ -200,7 +284,7 @@ def format_transfer_progress(snap: TransferSnapshot, *, verb: str = "Uploading")
             shown = min(snap.files_done + 1, snap.files_total)
             head += f" · file {shown} of {snap.files_total}"
         if snap.current:
-            head += f" · {snap.current}"
+            head += f" · {elide_name(snap.current)}"
     parts = [f"{format_bytes(snap.bytes_done)} of {format_bytes(snap.bytes_total)}"]
     if snap.phase in ("uploading", "downloading") and snap.rate_bps > 1:
         parts.append(f"{format_bytes(snap.rate_bps)}/s")
@@ -253,6 +337,7 @@ class _CountingBody:
         self._name = name
         self._should_cancel = should_cancel
         self.counted = 0
+        self.awaiting = False
 
     def take_back(self) -> None:
         if self._progress is not None and self.counted:
@@ -260,6 +345,7 @@ class _CountingBody:
         self.counted = 0
 
     async def __aiter__(self):
+        self.settle()
         self.take_back()
         view = memoryview(self._data)
         for start in range(0, len(view), _SLICE):
@@ -270,6 +356,15 @@ class _CountingBody:
             self.counted += len(piece)
             if self._progress is not None:
                 self._progress.add_bytes(len(piece), current=self._name)
+        if self._progress is not None and not self.awaiting:
+            self.awaiting = True
+            self._progress.part_sent()
+
+    def settle(self) -> None:
+        """Server answered (or the attempt failed): stop counting it as pending."""
+        if self.awaiting and self._progress is not None:
+            self._progress.part_settled()
+        self.awaiting = False
 
 
 class ChunkedUploader:
@@ -368,25 +463,48 @@ class ChunkedUploader:
             for attempt in range(1, _MAX_ATTEMPTS + 1):
                 body = _CountingBody(data, self._progress, name, self._should_cancel)
                 try:
-                    await api_client.request(
-                        "PUT",
-                        f"v1/receipts/uploads/{upload_id}/chunks/{index}",
-                        content=body,
-                        headers={
-                            "Content-Type": "application/octet-stream",
-                            "Content-Length": str(length),
-                        },
-                        timeout=_CHUNK_TIMEOUT,
+                    await self._cancellable(
+                        api_client.request(
+                            "PUT",
+                            f"v1/receipts/uploads/{upload_id}/chunks/{index}",
+                            content=body,
+                            headers={
+                                "Content-Type": "application/octet-stream",
+                                "Content-Length": str(length),
+                            },
+                            timeout=_CHUNK_TIMEOUT,
+                        )
                     )
+                    body.settle()
                     self._check()
                     return
                 except BaseException as exc:
+                    body.settle()
                     body.take_back()
                     if attempt >= _MAX_ATTEMPTS or not _retryable(exc):
                         raise
                 self._check()
                 await _sleep(delay)
                 delay = min(delay * 2, 15.0)
+
+    async def _cancellable(self, coro):
+        """Await *coro* but abort promptly on Cancel, even while the request
+        is only waiting for the server's reply (no body left to iterate)."""
+        if self._should_cancel is None:
+            return await coro
+        task = asyncio.ensure_future(coro)
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=0.25)
+                if task in done:
+                    return task.result()
+                if self._should_cancel():
+                    raise InterruptedError("Upload cancelled")
+        finally:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
 
     async def discard_all(self) -> None:
         """Best-effort cleanup of staged sessions (cancel / failure)."""
@@ -416,22 +534,23 @@ async def stage_files(
         return [], uploader
     # Probe with the first file so an old server is detected before we fan out.
     try:
-        first = await uploader.stage(paths[0])
-        if first is None:
-            return None, uploader
-        if progress is not None:
-            progress.file_finished(Path(paths[0]).name)
-
-        async def _one(p: str) -> str:
-            uid = await uploader.stage(p)
-            if uid is None:  # cannot happen once supported is True
-                raise RuntimeError("Chunked upload became unavailable")
+        async with progress_heartbeat(progress):
+            first = await uploader.stage(paths[0])
+            if first is None:
+                return None, uploader
             if progress is not None:
-                progress.file_finished(Path(p).name)
-            return uid
+                progress.file_finished(Path(paths[0]).name)
 
-        rest = await asyncio.gather(*(_one(p) for p in paths[1:]))
-        return [first, *rest], uploader
+            async def _one(p: str) -> str:
+                uid = await uploader.stage(p)
+                if uid is None:  # cannot happen once supported is True
+                    raise RuntimeError("Chunked upload became unavailable")
+                if progress is not None:
+                    progress.file_finished(Path(p).name)
+                return uid
+
+            rest = await asyncio.gather(*(_one(p) for p in paths[1:]))
+            return [first, *rest], uploader
     except BaseException:
         await uploader.discard_all()
         raise

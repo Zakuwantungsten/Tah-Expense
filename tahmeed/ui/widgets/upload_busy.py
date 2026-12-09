@@ -90,6 +90,25 @@ class _BusyDialog(QDialog):
 
     def setLabelText(self, text: str) -> None:
         self._panel.set_message(text)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """Grow (never shrink) so wrapped progress lines are not clipped."""
+        try:
+            layout = self.layout()
+            if layout is None:
+                return
+            layout.activate()
+            need = (
+                layout.totalHeightForWidth(self.width())
+                if layout.hasHeightForWidth()
+                else layout.totalSizeHint().height()
+            )
+            need = max(need, layout.totalSizeHint().height())
+            if need > self.height():
+                self.resize(self.width(), need)
+        except (RuntimeError, AttributeError):
+            pass
 
     def setMaximum(self, maximum: int) -> None:
         self._maximum = max(0, int(maximum))
