@@ -1686,13 +1686,47 @@ def _ci_eq(actual: Any, expected: str) -> bool:
     return str(actual or "").strip().casefold() == expected.strip().casefold()
 
 
+_DUP_NON_ALNUM = re.compile(r"[^0-9a-z]+")
+# Shorter descriptions must match whole (after normalising) — "TRA" must not
+# pull in every "TRANSPORT ..." row.
+_DUP_CONTAINS_MIN_LEN = 4
+
+
+def _dup_norm(value: Any) -> str:
+    """Casefold and drop spaces / punctuation: "E-SEAL" → "eseal", "T 103 DVL" → "t103dvl"."""
+    return _DUP_NON_ALNUM.sub("", str(value or "").casefold())
+
+
+def _dup_same(actual: Any, expected: str) -> bool:
+    """Equal once spacing / punctuation / case are ignored."""
+    return _dup_norm(actual) == _dup_norm(expected)
+
+
+def _dup_desc_similar(actual: Any, expected: str) -> bool:
+    """Description variants of the same expense.
+
+    "SEAL" ~ "ESEAL" ~ "E-SEAL" ~ "E SEAL": equal after normalising, or one
+    contains the other when the shorter has at least 4 letters/digits.
+    Truck, amount, item and the lookback window still have to agree, so this
+    only widens the description rule.
+    """
+    a = _dup_norm(actual)
+    b = _dup_norm(expected)
+    if not a or not b:
+        return a == b
+    if a == b:
+        return True
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= _DUP_CONTAINS_MIN_LEN and short in long_
+
+
 def _soft_dup_doc_matches(
     doc: dict[str, Any],
     *,
     candidate: Any,
     days: int | None = None,
 ) -> bool:
-    """In-memory filter matching ``_duplicate_check_query`` field rules."""
+    """Soft-dup rule: same amount, truck and item; description may be a variant."""
     try:
         if float(doc.get("amount") or 0) != float(candidate.amount):
             return False
@@ -1706,13 +1740,13 @@ def _soft_dup_doc_matches(
         except Exception:
             pass
     truck = (getattr(candidate, "truck_number", None) or "").strip()
-    if truck and not _ci_eq(doc.get("truck_number"), truck):
+    if truck and not _dup_same(doc.get("truck_number"), truck):
         return False
     item = (getattr(candidate, "item", None) or "").strip()
-    if item and not _ci_eq(doc.get("item"), item):
+    if item and not _dup_same(doc.get("item"), item):
         return False
     description = (getattr(candidate, "description", None) or "").strip()
-    if description and not _ci_eq(doc.get("description"), description):
+    if description and not _dup_desc_similar(doc.get("description"), description):
         return False
     if days is not None:
         cand_date = _as_naive_dt(getattr(candidate, "date", None))
@@ -1731,30 +1765,28 @@ _SOFT_DUP_POOL_LIMIT = 5000
 async def check_for_duplicates(
     body: DuplicateCheckRequest, request: Request, _actor: RegisterActor
 ) -> dict:
+    # Amount + date window narrow the pool in Mongo; truck / item /
+    # description use the forgiving in-memory rule (spacing, "E-SEAL" ~ "SEAL").
     query = _duplicate_check_query(
         days=body.days,
-        truck_number=body.truck_number,
         amount=body.amount,
-        item=body.item,
-        description=body.description,
         exclude_id=body.exclude_id,
         anchor_date=body.date,
     )
-    docs = (
+    pool = (
         await _database(request)
         .transactions.find(query)
         .sort("date", -1)
-        .limit(10)
-        .to_list(length=10)
+        .limit(_SOFT_DUP_POOL_LIMIT)
+        .to_list(length=_SOFT_DUP_POOL_LIMIT)
     )
-    # Keep only hits within the lookback of the candidate date (when provided).
-    items = [
-        doc
-        for doc in docs
-        if _soft_dup_within_lookback(
-            doc, days=body.days, candidate_date=body.date
-        )
-    ]
+    items: list[dict[str, Any]] = []
+    for doc in pool:
+        if not _soft_dup_doc_matches(doc, candidate=body, days=body.days):
+            continue
+        items.append(doc)
+        if len(items) >= 10:
+            break
     return {"items": json_safe(items), "total": len(items)}
 
 

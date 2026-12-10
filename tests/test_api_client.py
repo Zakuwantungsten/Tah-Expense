@@ -91,7 +91,9 @@ def test_failed_refresh_clears_session_and_normalizes_error() -> None:
     asyncio.run(scenario())
 
 
-def test_transport_errors_are_normalized() -> None:
+def test_transport_errors_are_normalized(monkeypatch) -> None:
+    _no_retry_delay(monkeypatch)
+
     async def scenario() -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("offline", request=request)
@@ -118,6 +120,7 @@ def test_transport_errors_feed_connectivity_monitor(monkeypatch) -> None:
             reported.append(detail)
 
     monkeypatch.setattr(cs, "connectivity_monitor", _Mon())
+    _no_retry_delay(monkeypatch)
 
     async def scenario() -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -146,6 +149,7 @@ def test_health_probe_failures_do_not_echo_into_monitor(monkeypatch) -> None:
             reported.append(detail)
 
     monkeypatch.setattr(cs, "connectivity_monitor", _Mon())
+    _no_retry_delay(monkeypatch)
 
     async def scenario() -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -194,3 +198,111 @@ def test_idle_connections_outlive_the_connectivity_probe_interval() -> None:
         await client.close()
 
     asyncio.run(scenario())
+
+
+def _no_retry_delay(monkeypatch) -> None:
+    monkeypatch.setattr(ApiClient, "RETRY_DELAYS", (0.0, 0.0))
+
+
+def test_stale_keepalive_read_error_is_retried_for_get(monkeypatch) -> None:
+    """A pooled socket closed while idle fails with ReadError on reuse."""
+    _no_retry_delay(monkeypatch)
+    calls = 0
+
+    async def scenario() -> None:
+        nonlocal calls
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise httpx.ReadError("", request=request)
+            return httpx.Response(200, json={"ok": True})
+
+        client = ApiClient("https://api.test", transport=httpx.MockTransport(handler))
+        client.set_tokens({"access_token": "access", "refresh_token": "refresh"})
+        assert await client.request("GET", "v1/maps") == {"ok": True}
+        await client.close()
+
+    asyncio.run(scenario())
+    assert calls == 2
+
+
+def test_read_error_is_not_resent_for_post(monkeypatch) -> None:
+    """The server may already have applied a POST; do not send it twice."""
+    _no_retry_delay(monkeypatch)
+    calls = 0
+
+    async def scenario() -> None:
+        nonlocal calls
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            raise httpx.ReadError("", request=request)
+
+        client = ApiClient("https://api.test", transport=httpx.MockTransport(handler))
+        client.set_tokens({"access_token": "access", "refresh_token": "refresh"})
+        try:
+            await client.request("POST", "v1/things", json={})
+            raise AssertionError("request should fail")
+        except ApiConnectionError:
+            pass
+        await client.close()
+
+    asyncio.run(scenario())
+    assert calls == 1
+
+
+def test_connect_error_is_retried_for_post(monkeypatch) -> None:
+    """A connect failure means nothing was sent, so any method may retry."""
+    _no_retry_delay(monkeypatch)
+    calls = 0
+
+    async def scenario() -> None:
+        nonlocal calls
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls < 3:
+                raise httpx.ConnectError("blip", request=request)
+            return httpx.Response(201, json={"id": 1})
+
+        client = ApiClient("https://api.test", transport=httpx.MockTransport(handler))
+        client.set_tokens({"access_token": "access", "refresh_token": "refresh"})
+        assert await client.request("POST", "v1/things", json={}) == {"id": 1}
+        await client.close()
+
+    asyncio.run(scenario())
+    assert calls == 3
+
+
+def test_successful_call_reports_success_to_monitor(monkeypatch) -> None:
+    from tahmeed.services import connectivity_service as cs
+
+    successes: list[bool] = []
+
+    class _Mon:
+        def report_transport_failure(self, *, detail: str = "connection_error") -> None:
+            pass
+
+        def report_transport_success(self) -> None:
+            successes.append(True)
+
+    monkeypatch.setattr(cs, "connectivity_monitor", _Mon())
+
+    async def scenario() -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404, json={"error": {"message": "nope"}})
+
+        client = ApiClient("https://api.test", transport=httpx.MockTransport(handler))
+        client.set_tokens({"access_token": "access", "refresh_token": "refresh"})
+        try:
+            await client.request("GET", "v1/missing")
+        except Exception:
+            pass
+        await client.close()
+
+    asyncio.run(scenario())
+    assert successes == [True]

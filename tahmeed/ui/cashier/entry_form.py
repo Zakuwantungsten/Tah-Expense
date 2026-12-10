@@ -30,6 +30,7 @@ from tahmeed.ui.dialogs.duplicate_review_dialog import DuplicateReviewDialog
 from tahmeed.services.duplicate_review import (
     DuplicateReviewItem,
     clamp_lookback_days,
+    dup_desc_is_variant,
     effective_lookback_days,
     format_amount_label,
     format_new_date,
@@ -1008,6 +1009,9 @@ class EntryForm(QWidget):
                 amount_label=format_amount_label(probe),
                 existing=dupes[0],
                 date_label=format_new_date(tx_date),
+                similar=dup_desc_is_variant(
+                    description, getattr(dupes[0], "description", "")
+                ),
             )
             cat_items = merge_lookback_labels([item_text], kind="item")
             cat_descs = merge_lookback_labels([description], kind="description")

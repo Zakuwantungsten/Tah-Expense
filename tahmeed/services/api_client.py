@@ -195,47 +195,78 @@ class ApiClient:
                     "You are not signed in.", status_code=401, code="not_authenticated"
                 )
             headers["Authorization"] = f"Bearer {rejected_token}"
-        try:
-            response = await self._http().request(method, path, headers=headers, **kwargs)
-        except httpx.TimeoutException as exc:
-            err = ApiConnectionError(
-                f"The API request timed out ({self._base_url}).", code="timeout"
-            )
-            self._report_connectivity_failure(path, err)
-            raise err from exc
-        except httpx.RequestError as exc:
-            detail = str(exc).strip() or type(exc).__name__
-            err = ApiConnectionError(
-                f"Unable to connect to the Tahmeed API ({self._base_url.rstrip('/')}). {detail}",
-                code="connection_error",
-            )
-            self._report_connectivity_failure(path, err)
-            raise err from exc
+        response = await self._request_with_retry(method, path, headers, kwargs)
 
         if auth and response.status_code == 401 and await self._refresh(rejected_token):
             headers["Authorization"] = f"Bearer {self._access_token}"
-            try:
-                response = await self._http().request(
-                    method, path, headers=headers, **kwargs
-                )
-            except httpx.TimeoutException as exc:
-                err = ApiConnectionError(
-                    f"The API request timed out ({self._base_url}).", code="timeout"
-                )
-                self._report_connectivity_failure(path, err)
-                raise err from exc
-            except httpx.RequestError as exc:
-                detail = str(exc).strip() or type(exc).__name__
-                err = ApiConnectionError(
-                    f"Unable to connect to the Tahmeed API ({self._base_url.rstrip('/')}). {detail}",
-                    code="connection_error",
-                )
-                self._report_connectivity_failure(path, err)
-                raise err from exc
+            response = await self._request_with_retry(method, path, headers, kwargs)
 
         if response.status_code >= 400:
             raise self._error(response)
         return response
+
+    # Methods that are safe to resend when we cannot tell whether the server
+    # saw the first attempt (HTTP idempotent methods).
+    _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+    # The request never left this machine, so resending is safe for any method.
+    _NOT_SENT_ERRORS: tuple[type[Exception], ...] = (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+    )
+    # A pooled keep-alive socket that Cloudflare, the ISP or a NAT box closed
+    # while idle fails like this on reuse ("ReadError", "Server disconnected
+    # without sending a response"). A fresh connection almost always works.
+    _STALE_CONNECTION_ERRORS: tuple[type[Exception], ...] = (
+        httpx.ReadError,
+        httpx.WriteError,
+        httpx.RemoteProtocolError,
+    )
+    # Pauses before attempt 2 and 3 (seconds).
+    RETRY_DELAYS: tuple[float, ...] = (0.25, 0.75)
+
+    def _can_retry(self, method: str, exc: Exception) -> bool:
+        if isinstance(exc, self._NOT_SENT_ERRORS):
+            return True
+        if isinstance(exc, self._STALE_CONNECTION_ERRORS):
+            return method.upper() in self._IDEMPOTENT_METHODS
+        return False
+
+    async def _request_with_retry(
+        self,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+        kwargs: dict[str, Any],
+    ) -> httpx.Response:
+        delays = self.RETRY_DELAYS
+        attempt = 0
+        while True:
+            try:
+                response = await self._http().request(
+                    method, path, headers=headers, **kwargs
+                )
+            except httpx.RequestError as exc:
+                if attempt < len(delays) and self._can_retry(method, exc):
+                    await asyncio.sleep(delays[attempt])
+                    attempt += 1
+                    continue
+                if isinstance(exc, httpx.TimeoutException):
+                    err = ApiConnectionError(
+                        f"The API request timed out ({self._base_url}).",
+                        code="timeout",
+                    )
+                else:
+                    detail = str(exc).strip() or type(exc).__name__
+                    err = ApiConnectionError(
+                        f"Unable to connect to the Tahmeed API "
+                        f"({self._base_url.rstrip('/')}). {detail}",
+                        code="connection_error",
+                    )
+                self._report_connectivity_failure(path, err)
+                raise err from exc
+            self._report_connectivity_success(path)
+            return response
 
     async def request_response(
         self,
@@ -311,6 +342,27 @@ class ApiClient:
             connectivity_monitor.report_transport_failure(
                 detail=err.code or "connection_error"
             )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _report_connectivity_success(path: str) -> None:
+        """Any answer from the server (even a 4xx) proves the API is reachable.
+
+        Clears a stale red banner as soon as a real call gets through, instead
+        of waiting for the next probe tick.
+        """
+        try:
+            from tahmeed.services.connectivity_service import (
+                connectivity_monitor,
+                is_health_probe_path,
+            )
+
+            if is_health_probe_path(path):
+                return
+            report = getattr(connectivity_monitor, "report_transport_success", None)
+            if report is not None:
+                report()
         except Exception:
             pass
 

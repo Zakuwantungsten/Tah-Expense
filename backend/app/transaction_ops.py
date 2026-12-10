@@ -180,15 +180,12 @@ def browse_match(
     descs = normalize_multi_filter(descriptions)
     if descs:
         if isinstance(descriptions, str) and "," not in descriptions:
-            and_clauses.append(
-                {
-                    "description": {
-                        "$regex": re.escape(descs[0]),
-                        "$options": "i",
-                    },
-                }
-            )
+            clause = loose_text_clause(("description",), descs[0])
+            if clause:
+                and_clauses.append(clause)
         else:
+            # Values picked from the Sub-Item list are real descriptions:
+            # match them exactly so ticking "SEAL" does not pull in "ESEAL".
             and_clauses.append(
                 {
                     "$or": [
@@ -202,28 +199,60 @@ def browse_match(
                     ]
                 }
             )
-    elif keyword.strip():
-        kw_re = {"$regex": re.escape(keyword.strip()), "$options": "i"}
-        and_clauses.append(
-            {
-                "$or": [
-                    {"description": kw_re},
-                    {"truck_number": kw_re},
-                    {"memo": kw_re},
-                ]
-            }
-        )
+    # The keyword box narrows further even when Sub-Items are ticked.
+    kw_clause = loose_text_clause(("description", "truck_number", "memo"), keyword)
+    if kw_clause:
+        and_clauses.append(kw_clause)
 
-    if truck.strip():
-        match["truck_number"] = {"$regex": re.escape(truck.strip()), "$options": "i"}
+    truck_clause = loose_text_clause(("truck_number",), truck)
+    if truck_clause:
+        and_clauses.append(truck_clause)
 
     if and_clauses:
         match["$and"] = and_clauses
     return match
 
 
-def _contains(text: str) -> dict[str, Any]:
-    return {"$regex": re.escape(text), "$options": "i"}
+# Characters people type (or leave out) inconsistently: "E-SEAL", "E SEAL",
+# "ESEAL", "T 103 ABC", "T103ABC", "T.103".
+_LOOSE_SEPARATORS = r"\s\-_./,:;#()"
+_LOOSE_SEP_RX = f"[{_LOOSE_SEPARATORS}]*"
+_LOOSE_SPLIT = re.compile(f"[{_LOOSE_SEPARATORS}]+")
+
+
+def loose_text_tokens(text: str) -> list[str]:
+    """Words of a search box, with spaces and punctuation dropped."""
+    return [t for t in _LOOSE_SPLIT.split((text or "").strip()) if t]
+
+
+def _loose_token_regex(token: str) -> str:
+    # Allow optional separators between every character, so "eseal" also
+    # finds "E-SEAL" / "E SEAL" and "t103" finds "T 103 ABC".
+    return _LOOSE_SEP_RX.join(re.escape(ch) for ch in token)
+
+
+def loose_text_clause(fields: Sequence[str], text: str) -> dict[str, Any] | None:
+    """Forgiving case-insensitive "contains" search for typed text.
+
+    - Matches anywhere in the value ("seal" finds "ESEAL", "SEAL DAR").
+    - Ignores spaces / dashes / dots inside a word ("eseal" finds "E-SEAL").
+    - Several words must all appear, in any order ("seal dar" finds
+      "DAR E-SEAL"); with several fields each word may sit in any of them.
+    Returns ``None`` for an empty box.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    tokens = loose_text_tokens(raw)
+    patterns = [_loose_token_regex(t) for t in tokens] or [re.escape(raw)]
+    clauses: list[dict[str, Any]] = []
+    for rx in patterns:
+        cond = {"$regex": rx, "$options": "i"}
+        if len(fields) == 1:
+            clauses.append({fields[0]: cond})
+        else:
+            clauses.append({"$or": [{f: dict(cond)} for f in fields]})
+    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
 
 def smart_search_has_filters(
@@ -254,7 +283,7 @@ def smart_search_match(
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> dict[str, Any]:
-    """Smart Search: every filled field must match (case-insensitive contains).
+    """Smart Search: every filled field must match (see ``loose_text_clause``).
 
     Item checks both ``item`` and ``category_name`` because older rows only
     carry the category. Dates are inclusive and either end may be open.
@@ -272,17 +301,15 @@ def smart_search_match(
             )
         match["date"] = date_filter
 
-    item_text = item.strip()
-    if item_text:
-        and_clauses.append(
-            {"$or": [{"item": _contains(item_text)}, {"category_name": _contains(item_text)}]}
-        )
-    if description.strip():
-        match["description"] = _contains(description.strip())
-    if payee.strip():
-        match["payee"] = _contains(payee.strip())
-    if truck.strip():
-        match["truck_number"] = _contains(truck.strip())
+    for fields, text in (
+        (("item", "category_name"), item),
+        (("description",), description),
+        (("payee",), payee),
+        (("truck_number",), truck),
+    ):
+        clause = loose_text_clause(fields, text)
+        if clause:
+            and_clauses.append(clause)
 
     if and_clauses:
         match["$and"] = and_clauses

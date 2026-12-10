@@ -35,8 +35,10 @@ from PySide6.QtWidgets import (
 
 from tahmeed.services.duplicate_review import (
     DuplicateReviewItem,
+    DuplicateScope,
     LookbackOverrides,
     convert_lookback_value,
+    filter_by_scope,
     filter_duplicate_items,
     format_amount_label,
     format_existing_date,
@@ -277,6 +279,8 @@ class DuplicateReviewDialog(QDialog):
         self._source_filter: str = "all"
         self._item_filter: str | None = None
         self._desc_filter: str | None = None
+        # Custom focus from the Custom… dialog; None = All. Kept across rescans.
+        self._scope: DuplicateScope | None = None
         self._visible_items: List[DuplicateReviewItem] = []
         self._checks: list[QCheckBox] = []
         self._source_pills: Dict[str, _FilterPill] = {}
@@ -397,6 +401,14 @@ class DuplicateReviewDialog(QDialog):
 
     def save_anyway_rows(self) -> Set[int]:
         return set(self._save_anyway_rows)
+
+    def duplicate_scope(self) -> DuplicateScope | None:
+        """Active Custom focus (``None`` = All duplicates)."""
+        return self._scope
+
+    def _scoped_items(self) -> List[DuplicateReviewItem]:
+        """Pairs inside the Custom focus — everything else is hidden."""
+        return filter_by_scope(self._items, self._scope)
 
     def deferred_duplicate_rows(self) -> Set[int]:
         """Dup rows intentionally left on the table (not saved in this pass)."""
@@ -545,6 +557,45 @@ class DuplicateReviewDialog(QDialog):
         look_row.addWidget(tip)
         root.addLayout(look_row)
 
+        # Custom view banner — only visible while a Custom focus is active.
+        self._scope_banner = QFrame()
+        self._scope_banner.setObjectName("dupScopeBanner")
+        self._scope_banner.setStyleSheet(
+            "QFrame#dupScopeBanner{background:#FEF3C7;border:1px solid #FCD34D;"
+            "border-radius:4px;}"
+        )
+        banner_lay = QHBoxLayout(self._scope_banner)
+        banner_lay.setContentsMargins(8, 3, 6, 3)
+        banner_lay.setSpacing(8)
+        self._scope_badge = QLabel("CUSTOM")
+        self._scope_badge.setStyleSheet(
+            f"background:{_AMBER};color:#FFFBEB;border-radius:8px;padding:1px 8px;"
+            "font-size:10px;font-weight:700;font-family:'Segoe UI';"
+        )
+        banner_lay.addWidget(self._scope_badge)
+        self._scope_text = QLabel("")
+        self._scope_text.setWordWrap(True)
+        self._scope_text.setStyleSheet(
+            "font-size:11px;color:#78350F;font-family:'Segoe UI',sans-serif;"
+            "background:transparent;"
+        )
+        banner_lay.addWidget(self._scope_text, 1)
+        self._scope_show_all = QPushButton("Show all")
+        self._scope_show_all.setCursor(Qt.PointingHandCursor)
+        self._scope_show_all.setAutoDefault(False)
+        self._scope_show_all.setFixedHeight(22)
+        self._scope_show_all.setToolTip("Leave the Custom view and review every duplicate")
+        self._scope_show_all.setStyleSheet(
+            f"QPushButton{{background:#FFFFFF;color:{_AMBER};border:1px solid #FCD34D;"
+            "border-radius:3px;padding:1px 10px;font-size:11px;font-weight:600;"
+            "font-family:'Segoe UI';}"
+            "QPushButton:hover{background:#FFFBEB;}"
+        )
+        self._scope_show_all.clicked.connect(self._clear_scope)
+        banner_lay.addWidget(self._scope_show_all)
+        self._scope_banner.hide()
+        root.addWidget(self._scope_banner)
+
         self._suppress_lookback_unit_change = True
         self._apply_lookback_spin_range(self._lookback_unit)
         self._lookback_spin.setValue(self._lookback_value)
@@ -662,10 +713,41 @@ class DuplicateReviewDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         root.addWidget(buttons)
 
+    def _refresh_scope_banner(self) -> None:
+        banner = getattr(self, "_scope_banner", None)
+        if banner is None:
+            return
+        if self._scope is None:
+            banner.hide()
+            return
+        shown = len(self._scoped_items())
+        total = len(self._items)
+        hidden = total - shown
+        text = (
+            f"Custom view · {self._scope.summary()} · showing {shown} of "
+            f"{total} duplicate{'s' if total != 1 else ''}"
+        )
+        if hidden:
+            fate = (
+                "stay unsaved" if self._review_mode == "edit" else "go to Skipped"
+            )
+            text += f". The {hidden} hidden one{'s' if hidden != 1 else ''} {fate} unless you Show all."
+        self._scope_text.setText(text)
+        banner.show()
+
+    def _clear_scope(self) -> None:
+        self._scope = None
+        self._item_filter = None
+        self._desc_filter = None
+        self._refresh_title_copy()
+        self._rebuild_filters_and_table()
+
     def _refresh_title_copy(self) -> None:
-        n = len(self._items)
+        self._refresh_scope_banner()
+        n = len(self._scoped_items())
         window = self._window_label()
-        reimport = self._looks_like_reimport()
+        # The reimport heuristic compares the full list; skip it in Custom view.
+        reimport = self._scope is None and self._looks_like_reimport()
         if self._review_mode == "edit":
             self._title.setText(
                 f"{n} edited row{'s' if n != 1 else ''} may duplicate "
@@ -730,14 +812,15 @@ class DuplicateReviewDialog(QDialog):
         self._refill_table()
 
     def _source_base_items(self) -> List[DuplicateReviewItem]:
-        return filter_duplicate_items(self._items, source=self._source_filter)  # type: ignore[arg-type]
+        return filter_duplicate_items(self._scoped_items(), source=self._source_filter)  # type: ignore[arg-type]
 
     def _rebuild_source_pills(self) -> None:
         self._clear_layout(self._source_row)
         self._source_pills.clear()
         self._truck_count_badge = None
-        counts = group_counts(self._items)["source"]
-        n_all = len(self._items)
+        scoped = self._scoped_items()
+        counts = group_counts(scoped)["source"]
+        n_all = len(scoped)
         n_db = int(counts.get("db", 0))
         n_table = int(counts.get("table", 0))
         specs = (
@@ -781,10 +864,13 @@ class DuplicateReviewDialog(QDialog):
         )
         shown = "999+" if n_trucks > 999 else str(n_trucks)
         badge.setText(shown)
+        # Put the badge in the dialog *before* showing it: setVisible(True) on
+        # a parentless QLabel opens it as its own tiny top-level window, which
+        # flashed on screen every time the duplicate list loaded.
+        self._source_row.addWidget(badge)
         badge.setVisible(n_trucks > 0)
         trucks_lbl.setVisible(n_trucks > 0)
         self._truck_count_badge = badge
-        self._source_row.addWidget(badge)
 
     def _rebuild_context_chips(self) -> None:
         self._clear_layout(self._context_layout)
@@ -891,7 +977,7 @@ class DuplicateReviewDialog(QDialog):
 
     def _filtered_items(self) -> List[DuplicateReviewItem]:
         return filter_duplicate_items(
-            self._items,
+            self._scoped_items(),
             source=self._source_filter,  # type: ignore[arg-type]
             item=self._item_filter,
             description=self._desc_filter,
@@ -900,7 +986,7 @@ class DuplicateReviewDialog(QDialog):
     def _refill_table(self) -> None:
         self._visible_items = self._filtered_items()
         n_vis = len(self._visible_items)
-        n_all = len(self._items)
+        n_all = len(self._scoped_items())
         if n_vis == n_all:
             self._filter_hint.setText(f"Showing all {n_all}")
         else:
@@ -985,21 +1071,25 @@ class DuplicateReviewDialog(QDialog):
         self._table.setCellWidget(r, 0, empty)
 
         ex = item.existing
-        self._table.setItem(
-            r,
-            1,
-            _cell(
-                item.existing_label or "Existing",
-                bg=bg,
-                bold=True,
-                align=Qt.AlignCenter,
-            ),
-        )
+        label = item.existing_label or "Existing"
+        if getattr(item, "similar", False):
+            label = f"{label} · similar"
+        label_cell = _cell(label, bg=bg, bold=True, align=Qt.AlignCenter)
+        desc_cell = _cell(ex.description or "—", bg=bg)
+        if getattr(item, "similar", False):
+            tip = (
+                f"Description differs slightly: “{item.description}” vs "
+                f"“{ex.description or ''}” — same truck, amount and item."
+            )
+            label_cell.setToolTip(tip)
+            desc_cell.setToolTip(tip)
+            desc_cell.setForeground(QBrush(QColor(_AMBER)))
+        self._table.setItem(r, 1, label_cell)
         self._table.setItem(r, 2, _cell("—", bg=bg, align=Qt.AlignCenter))
         self._table.setItem(
             r, 3, _cell(format_existing_date(ex.date), bg=bg, align=Qt.AlignCenter)
         )
-        self._table.setItem(r, 4, _cell(ex.description or "—", bg=bg))
+        self._table.setItem(r, 4, desc_cell)
         self._table.setItem(r, 5, _cell(ex.truck_number or "—", bg=bg))
         self._table.setItem(r, 6, _cell(format_amount_label(ex), bg=bg))
         self._table.setItem(r, 7, _cell(ex.item or "—", bg=bg))
@@ -1110,12 +1200,14 @@ class DuplicateReviewDialog(QDialog):
             item_labels=self._lookback_item_labels,
             description_labels=self._lookback_description_labels,
             focus_label=self._custom_lookback_focus_label(),
+            scope=self._scope,
             parent=self,
         )
         if dlg.exec() != QDialog.Accepted:
             return
         self._lookback_overrides = dlg.overrides()
         self._lookback_overrides_changed = True
+        self._scope = dlg.scope()
         self._finish_rescan_request()
 
     def _request_rescan(self) -> None:
@@ -1127,8 +1219,11 @@ class DuplicateReviewDialog(QDialog):
         self._sync_visible_checks_into_map()
         self._requested_rescan_days = None
         self._keep_for_later = False
+        # Only pairs inside the Custom view can be saved from it; hidden
+        # duplicates are never saved behind the cashier's back.
+        in_view = {item.row for item in self._scoped_items()}
         self._save_anyway_rows = {
-            row for row, on in self._checked_by_row.items() if on
+            row for row, on in self._checked_by_row.items() if on and row in in_view
         }
         self.accept()
 

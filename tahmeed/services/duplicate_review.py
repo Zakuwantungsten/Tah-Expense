@@ -36,6 +36,9 @@ class DuplicateReviewItem:
     date_label: str = ""
     # Cream-row badge in the dialog — "Existing" (DB) or "Same table".
     existing_label: str = "Existing"
+    # True when the pair matched on a description *variant* ("SEAL" vs
+    # "E-SEAL"), not the exact same text.
+    similar: bool = False
 
 
 def dup_source_kind(item: DuplicateReviewItem) -> DupSourceKind:
@@ -114,6 +117,79 @@ def filter_duplicate_items(
 
 LookbackOverrideKind = Literal["item", "description"]
 LookbackOverrides = Dict[str, Dict[str, int]]
+
+
+@dataclass(frozen=True)
+class DuplicateScope:
+    """Custom review focus: only duplicates whose item / description is picked.
+
+    ``labels`` are casefolded facet labels (see ``item_facet_label``).
+    """
+
+    kind: LookbackOverrideKind
+    labels: frozenset
+
+    def matches(self, entry: DuplicateReviewItem) -> bool:
+        if self.kind == "description":
+            label = description_facet_label(entry.description)
+        else:
+            label = item_facet_label(entry.item)
+        return label.casefold() in self.labels
+
+    def summary(self) -> str:
+        n = len(self.labels)
+        noun = "item" if self.kind == "item" else "description"
+        return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+def make_duplicate_scope(
+    kind: str, labels: Sequence[str] | None
+) -> Optional[DuplicateScope]:
+    """Build a scope; ``None`` means All (no focus)."""
+    if labels is None:
+        return None
+    k: LookbackOverrideKind = (
+        "description" if str(kind or "").casefold().startswith("desc") else "item"
+    )
+    keys = frozenset(
+        str(label).strip().casefold() for label in labels if str(label).strip()
+    )
+    return DuplicateScope(kind=k, labels=keys)
+
+
+def filter_by_scope(
+    items: Sequence[DuplicateReviewItem], scope: Optional[DuplicateScope]
+) -> List[DuplicateReviewItem]:
+    if scope is None:
+        return list(items)
+    return [entry for entry in items if scope.matches(entry)]
+
+
+# ── Description variants ("SEAL" ~ "ESEAL" ~ "E-SEAL") ────────────────────
+# Mirrors backend ``_dup_norm`` / ``_dup_desc_similar`` so same-table twins and
+# DB hits follow one rule.
+_DUP_CONTAINS_MIN_LEN = 4
+
+
+def dup_norm(value: object) -> str:
+    """Casefold, keep letters/digits only: "E-SEAL" → "eseal", "T 103" → "t103"."""
+    return "".join(ch for ch in str(value or "").casefold() if ch.isalnum())
+
+
+def dup_desc_similar(a: object, b: object) -> bool:
+    na, nb = dup_norm(a), dup_norm(b)
+    if not na or not nb:
+        return na == nb
+    if na == nb:
+        return True
+    short, long_ = (na, nb) if len(na) <= len(nb) else (nb, na)
+    return len(short) >= _DUP_CONTAINS_MIN_LEN and short in long_
+
+
+def dup_desc_is_variant(a: object, b: object) -> bool:
+    """Similar but not the same text (ignoring only case / outer spaces)."""
+    same = str(a or "").strip().casefold() == str(b or "").strip().casefold()
+    return not same and dup_desc_similar(a, b)
 
 
 def clamp_lookback_days(days: int) -> int:
@@ -353,7 +429,10 @@ def within_table_duplicate_items(
     the window becomes the new chain anchor so nearby future twins can match.
     """
     flagged = set(already_flagged_rows or ())
-    first_by_key: dict[SoftDupKey, tuple[int, Transaction]] = {}
+    # Group on truck + amount + item (spacing-insensitive); within a group the
+    # description may be a variant ("SEAL" ~ "E-SEAL"). Each group keeps a
+    # list of anchors, one per distinct description family.
+    anchors_by_group: dict[tuple, list[list]] = {}
     items: List[DuplicateReviewItem] = []
     apply_lookback = default_days is not None
     default = clamp_lookback_days(default_days) if apply_lookback else None
@@ -362,11 +441,16 @@ def within_table_duplicate_items(
         key = soft_dup_key_for_tx(tx)
         if not soft_dup_key_is_meaningful(key):
             continue
-        prior = first_by_key.get(key)
-        if prior is None:
-            first_by_key[key] = (row, tx)
+        group = (dup_norm(tx.truck_number), key[1], dup_norm(tx.item))
+        anchors = anchors_by_group.setdefault(group, [])
+        slot = next(
+            (a for a in anchors if dup_desc_similar(a[1].description, tx.description)),
+            None,
+        )
+        if slot is None:
+            anchors.append([row, tx])
             continue
-        _prior_row, prior_tx = prior
+        _prior_row, prior_tx = slot
         if apply_lookback:
             eff = effective_lookback_days(
                 item=tx.item or "",
@@ -380,7 +464,7 @@ def within_table_duplicate_items(
                 days=eff,
             ):
                 # Too far from the prior anchor — start a new chain here.
-                first_by_key[key] = (row, tx)
+                slot[0], slot[1] = row, tx
                 continue
         if row in flagged:
             continue
@@ -396,6 +480,7 @@ def within_table_duplicate_items(
                 existing=prior_tx,
                 date_label=format_new_date(tx.date),
                 existing_label="Same table",
+                similar=dup_desc_is_variant(tx.description, prior_tx.description),
             )
         )
     return items

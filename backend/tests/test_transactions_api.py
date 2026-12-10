@@ -2391,3 +2391,174 @@ def test_apply_description_mapping_clear_wipes_payee_item() -> None:
     assert doc["category_name"] == ""
     assert doc["category_id"] is None
     assert any(e["action"] == "txn.bulk_mapping_clear" for e in events.documents)
+
+
+# ── Loose ("contains, forgiving") Browse / Smart Search text matching ────────
+
+
+def _loose_rows() -> list[dict]:
+    def r(desc: str, truck: str, memo: str = "") -> dict:
+        return {
+            "_id": ObjectId(),
+            "date": datetime(2026, 3, 2),
+            "item": "Facilitation",
+            "category_name": "Facilitation",
+            "description": desc,
+            "payee": "TRA",
+            "truck_number": truck,
+            "memo": memo,
+            "amount": 100,
+        }
+
+    return [
+        r("SEAL", "T103 DVL"),
+        r("ESEAL DAR", "T 103 DVL"),
+        r("E-SEAL TUNDUMA", "T.103.DVL"),
+        r("E SEAL MBEYA", "T200 ABC"),
+        r("DIESEL", "T300 XYZ"),
+    ]
+
+
+def test_smart_search_description_ignores_spacing_and_dashes() -> None:
+    with _smart_client(_loose_rows()) as client:
+        seal = client.get("/v1/transactions/smart-search?description=seal").json()
+        eseal = client.get("/v1/transactions/smart-search?description=eseal").json()
+
+    assert seal["total"] == 4  # SEAL, ESEAL, E-SEAL, E SEAL
+    assert {d["description"] for d in eseal["items"]} == {
+        "ESEAL DAR",
+        "E-SEAL TUNDUMA",
+        "E SEAL MBEYA",
+    }
+
+
+def test_smart_search_words_match_in_any_order() -> None:
+    with _smart_client(_loose_rows()) as client:
+        res = client.get(
+            "/v1/transactions/smart-search", params={"description": "dar seal"}
+        ).json()
+    assert [d["description"] for d in res["items"]] == ["ESEAL DAR"]
+
+
+def test_smart_search_truck_ignores_spaces_and_dots() -> None:
+    with _smart_client(_loose_rows()) as client:
+        compact = client.get("/v1/transactions/smart-search?truck=t103dvl").json()
+        spaced = client.get(
+            "/v1/transactions/smart-search", params={"truck": "T 103"}
+        ).json()
+    assert compact["total"] == 3
+    assert spaced["total"] == 3
+
+
+def test_browse_keyword_is_loose_and_spans_fields() -> None:
+    from app.transaction_ops import browse_match
+
+    rows = _loose_rows()
+    match = browse_match(keyword="eseal t103")
+    hits = {d["description"] for d in rows if _matches(d, match)}
+    # "eseal" in the description AND "t103" in the truck, any spacing.
+    assert hits == {"ESEAL DAR", "E-SEAL TUNDUMA"}
+
+
+def test_browse_keyword_still_applies_with_ticked_descriptions() -> None:
+    from app.transaction_ops import browse_match
+
+    rows = _loose_rows()
+    match = browse_match(
+        keyword="t200", descriptions=["E SEAL MBEYA", "ESEAL DAR"]
+    )
+    hits = [d["description"] for d in rows if _matches(d, match)]
+    assert hits == ["E SEAL MBEYA"]
+
+
+def test_browse_ticked_descriptions_stay_exact() -> None:
+    from app.transaction_ops import browse_match
+
+    rows = _loose_rows()
+    match = browse_match(descriptions=["SEAL", "DIESEL"])
+    hits = {d["description"] for d in rows if _matches(d, match)}
+    assert hits == {"SEAL", "DIESEL"}
+
+
+# ── Soft-dup description variants ("SEAL" ~ "E-SEAL") ─────────────────────────
+
+
+def _variant_dup_collection() -> "FakeTransactions":
+    now = datetime.utcnow()
+
+    def d(desc: str, truck: str = "T 103 DVL", item: str = "Electronic Seal Rentals") -> dict:
+        return {
+            "_id": ObjectId(),
+            "date": now,
+            "truck_number": truck,
+            "amount": 25000.0,
+            "item": item,
+            "description": desc,
+            "rejected": False,
+        }
+
+    return FakeTransactions(
+        [
+            d("E-SEAL"),
+            d("TRANSPORT"),  # unrelated text, same truck/amount/item
+            d("E-SEAL", truck="T 200 ABC"),  # other truck
+        ]
+    )
+
+
+def test_check_duplicates_bulk_matches_description_variants() -> None:
+    app = _app(_variant_dup_collection())
+    user = _cashier()
+    app.dependency_overrides[current_user] = lambda: user
+
+    def cand(desc: str, truck: str = "T103DVL") -> dict:
+        return {
+            "truck_number": truck,
+            "amount": 25000.0,
+            "item": "ELECTRONIC SEAL RENTALS",
+            "description": desc,
+        }
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/v1/transactions/check-duplicates/bulk",
+            json={
+                "days": 10,
+                "candidates": [
+                    cand("SEAL"),
+                    cand("ESEAL"),
+                    cand("e seal"),
+                    cand("TRA"),  # too short to count as contained in TRANSPORT
+                ],
+            },
+        )
+
+    results = res.json()["results"]
+    for i in range(3):
+        descs = [d["description"] for d in results[i]["items"]]
+        # Only the same truck (spacing ignored), never "T 200 ABC" or "TRANSPORT".
+        assert descs == ["E-SEAL"], (i, descs)
+        assert results[i]["items"][0]["truck_number"] == "T 103 DVL"
+    assert results[3]["total"] == 0
+
+
+def test_check_duplicates_single_matches_description_variants() -> None:
+    app = _app(_variant_dup_collection())
+    user = _cashier()
+    app.dependency_overrides[current_user] = lambda: user
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/v1/transactions/check-duplicates",
+            json={
+                "truck_number": "t103 dvl",
+                "amount": 25000.0,
+                "item": "Electronic Seal Rentals",
+                "description": "eseal",
+                "days": 10,
+            },
+        )
+
+    body = res.json()
+    assert body["total"] == 1
+    assert body["items"][0]["description"] == "E-SEAL"

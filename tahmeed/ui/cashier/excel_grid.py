@@ -107,6 +107,7 @@ from tahmeed.services.duplicate_review import (
     DuplicateReviewItem,
     SoftDuplicateScanError,
     clamp_lookback_days,
+    dup_desc_is_variant,
     effective_lookback_days,
     format_amount_label,
     format_new_date,
@@ -1855,6 +1856,10 @@ class DailyRegister(QWidget):
                         amount_label=format_amount_label(tx),
                         existing=dupes[0],
                         date_label=format_new_date(tx.date),
+                        similar=dup_desc_is_variant(
+                            tx.description,
+                            getattr(dupes[0], "description", ""),
+                        ),
                     )
                 )
         items.extend(
@@ -7490,13 +7495,23 @@ class DailyRegister(QWidget):
         self._schedule_bulk_auto_fill_from_maps(autofill_rows)
 
     def _clear_selected(self) -> None:
+        """Delete / Backspace on a cell selection: blank every editable cell.
+
+        Excel-style: works on a whole range at once, including saved rows
+        while Edit mode is on (they are marked as unsaved changes).
+        """
         snap = self._snapshot_selection()
         cleared_rows: set = set()
+        saved_cells: list = []
         self._table.blockSignals(True)
         for item in self._table.selectedItems():
             row = item.row()
             col = item.column()
-            if row < self._saved_count or col in READONLY_COLS:
+            if not self._cell_editable(row, col):
+                continue
+            if row < self._saved_count:
+                # Handled below with signals on, like typing the cell blank.
+                saved_cells.append(item)
                 continue
             cleared_rows.add(row)
             if col in CHECK_COLS:
@@ -7506,6 +7521,23 @@ class DailyRegister(QWidget):
         for row in cleared_rows:
             self._sync_row_date(row)
         self._table.blockSignals(False)
+
+        # Saved rows (Edit mode): let _on_item_changed mark each row dirty,
+        # re-validate it and refresh totals, exactly as a manual edit would.
+        if saved_cells:
+            self._bulk_mutating = True
+            try:
+                for item in saved_cells:
+                    if item.column() in CHECK_COLS:
+                        if item.data(Qt.UserRole):
+                            item.setData(Qt.UserRole, False)
+                            self._mark_dirty(item.row())
+                    elif item.text():
+                        item.setText("")
+                    cleared_rows.add(item.row())
+            finally:
+                self._bulk_mutating = False
+
         if snap:
             self._push_undo_cells(snap)
         self._renumber()

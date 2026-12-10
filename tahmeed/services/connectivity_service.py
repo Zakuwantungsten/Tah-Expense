@@ -256,15 +256,46 @@ class ConnectivityMonitor(QObject):
                 checked_at=datetime.now(),
                 api_detail="busy",
             )
-        else:
-            # Confirmed hard failure — do not wait for a second probe tick.
+        elif detail == "os_offline" or self._paused:
+            # OS says no network, or probes are paused so we cannot confirm.
             self._failures = _FAILURES_BEFORE_OFFLINE
             status = ConnectivityStatus(
                 api_ok=False,
                 checked_at=datetime.now(),
                 api_detail=detail,
             )
+        else:
+            # One call failing (already retried by the API client) can still be
+            # a single dropped socket on a flaky route. Count it, then let an
+            # immediate health probe confirm before showing the red banner.
+            self._failures += 1
+            if self._failures < _FAILURES_BEFORE_OFFLINE:
+                QTimer.singleShot(0, self._on_tick)
+                return
+            status = ConnectivityStatus(
+                api_ok=False,
+                checked_at=datetime.now(),
+                api_detail=detail,
+            )
         self._publish(status)
+
+    def report_transport_success(self) -> None:
+        """A real API call got an answer: the server is reachable.
+
+        Clears a stale Offline banner without waiting for the next probe.
+        """
+        if not self._started:
+            return
+        self._failures = 0
+        current = self._status
+        if current is not None and current.online:
+            return
+        if current is not None and current.api_detail == "database_unavailable":
+            # Leave that to the health probe; it knows about the database.
+            return
+        self._publish(
+            ConnectivityStatus(api_ok=True, checked_at=datetime.now(), api_detail="")
+        )
 
     def report_os_reachability(self, *, disconnected: bool) -> None:
         """Layer 1 — OS says the machine has no network path.

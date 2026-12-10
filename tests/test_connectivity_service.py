@@ -193,9 +193,11 @@ def test_stop_resets_busy_depth_so_next_start_is_not_stuck():
     assert _app is not None
 
 
-def test_transport_failure_publishes_offline_immediately():
+def test_single_transport_failure_waits_for_confirmation():
+    """One dropped call asks for a probe instead of flashing the red banner."""
     from tahmeed.signals import app_signals
 
+    _app = QApplication.instance() or QApplication([])
     mon = connectivity_monitor
     mon.stop()
     mon._started = True
@@ -207,12 +209,40 @@ def test_transport_failure_publishes_offline_immediately():
     app_signals.connectivity_changed.connect(_record)
     try:
         mon.report_transport_failure(detail="connection_error")
+        assert published == []
+        mon.report_transport_failure(detail="connection_error")
     finally:
         app_signals.connectivity_changed.disconnect(_record)
         mon.stop()
     assert len(published) == 1
     assert not published[0].online
     assert published[0].api_detail == "connection_error"
+    assert _app is not None
+
+
+def test_transport_success_clears_offline_banner():
+    from tahmeed.signals import app_signals
+
+    mon = connectivity_monitor
+    mon.stop()
+    mon._started = True
+    mon._status = ConnectivityStatus(api_ok=False, api_detail="connection_error")
+    mon._failures = 2
+    published: list[ConnectivityStatus] = []
+
+    def _record(status):
+        published.append(status)
+
+    app_signals.connectivity_changed.connect(_record)
+    try:
+        mon.report_transport_success()
+        mon.report_transport_success()  # already online: no second emit
+    finally:
+        app_signals.connectivity_changed.disconnect(_record)
+        mon.stop()
+    assert len(published) == 1
+    assert published[0].online
+    assert mon._failures == 0 or mon.status is None
 
 
 def test_transport_timeout_while_busy_is_amber_not_offline():

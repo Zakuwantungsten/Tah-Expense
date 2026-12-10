@@ -22,9 +22,11 @@ from PySide6.QtWidgets import (
 
 from tahmeed.services.duplicate_review import (
     DuplicateReviewItem,
+    DuplicateScope,
     LookbackOverrides,
     clamp_lookback_days,
     empty_lookback_overrides,
+    make_duplicate_scope,
     merge_lookback_labels,
     normalize_lookback_overrides,
 )
@@ -57,9 +59,17 @@ class LookbackOverridesDialog(QDialog):
         item_labels: Sequence[str] | None = None,
         description_labels: Sequence[str] | None = None,
         focus_label: str | None = None,
+        scope: DuplicateScope | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        # Ticked values per kind (casefolded keys). ``None`` = all ticked.
+        self._picked: Dict[str, set | None] = {"item": None, "description": None}
+        if scope is not None:
+            self._picked[scope.kind] = set(scope.labels)
+            initial_kind = scope.kind
+        self._result_scope: DuplicateScope | None = scope
+        self._filling = False
         self._default_days = clamp_lookback_days(default_days)
         self._overrides = normalize_lookback_overrides(overrides)
         review_items = self._collect_labels(items, kind="item")
@@ -108,12 +118,30 @@ class LookbackOverridesDialog(QDialog):
         """Normalized overrides after Accept (only custom values kept)."""
         return normalize_lookback_overrides(self._draft)
 
+    def scope(self) -> DuplicateScope | None:
+        """Ticked values after Accept; ``None`` when everything is ticked (All)."""
+        return self._result_scope
+
+    def _picked_keys(self, kind: str) -> set:
+        picked = self._picked.get(kind)
+        if picked is None:
+            return {label.casefold() for label in self._labels_for_kind(kind)}
+        return set(picked)
+
+    def _compute_scope(self) -> DuplicateScope | None:
+        kind = self._current_kind()
+        all_keys = {label.casefold() for label in self._labels_for_kind(kind)}
+        picked = self._picked_keys(kind) & all_keys
+        if not all_keys or picked == all_keys:
+            return None
+        return make_duplicate_scope(kind, sorted(picked))
+
     def _build(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
-        title = QLabel("Custom lookback by item or description")
+        title = QLabel("Custom duplicate check by item or description")
         title.setStyleSheet(
             f"font-size:14px;font-weight:700;color:{_T1};"
             "font-family:'Segoe UI',sans-serif;"
@@ -121,9 +149,10 @@ class LookbackOverridesDialog(QDialog):
         root.addWidget(title)
 
         sub = QLabel(
-            "Switch Item or Description to list unique values from this table. "
-            "Set days per row — remembered on later days when that value "
-            f"appears again. Default is the global lookback ({self._default_days} days)."
+            "Tick the values to review — the duplicate list then shows only "
+            "those (untick some to focus). Set days per row — remembered on "
+            "later days when that value appears again. Default is the global "
+            f"lookback ({self._default_days} days)."
         )
         sub.setWordWrap(True)
         sub.setStyleSheet(
@@ -150,6 +179,30 @@ class LookbackOverridesDialog(QDialog):
         self._kind_combo.currentIndexChanged.connect(self._on_kind_changed)
         kind_row.addWidget(self._kind_combo)
         kind_row.addStretch()
+        self._picked_hint = QLabel("")
+        self._picked_hint.setStyleSheet(
+            f"font-size:11px;color:{_T2};font-family:'Segoe UI',sans-serif;"
+        )
+        kind_row.addWidget(self._picked_hint)
+        link_ss = (
+            f"QPushButton{{background:transparent;color:{_BLUE};border:1px solid {_BORDER};"
+            "border-radius:3px;padding:1px 10px;font-size:11px;font-family:'Segoe UI';}"
+            f"QPushButton:hover{{background:{_BG};}}"
+        )
+        self._tick_all_btn = QPushButton("All")
+        self._tick_none_btn = QPushButton("None")
+        for btn, tip in (
+            (self._tick_all_btn, "Review duplicates for every value"),
+            (self._tick_none_btn, "Untick everything, then tick the ones to review"),
+        ):
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(24)
+            btn.setAutoDefault(False)
+            btn.setToolTip(tip)
+            btn.setStyleSheet(link_ss)
+            kind_row.addWidget(btn)
+        self._tick_all_btn.clicked.connect(lambda: self._set_all_ticked(True))
+        self._tick_none_btn.clicked.connect(lambda: self._set_all_ticked(False))
         root.addLayout(kind_row)
 
         self._table = QTableWidget(0, 4)
@@ -170,6 +223,7 @@ class LookbackOverridesDialog(QDialog):
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self._table.itemChanged.connect(self._on_value_ticked)
         root.addWidget(self._table, 1)
 
         buttons = QDialogButtonBox()
@@ -227,10 +281,57 @@ class LookbackOverridesDialog(QDialog):
         self._flush_visible_spins_into_draft()
         self._refill_table()
 
+    def _on_value_ticked(self, item: QTableWidgetItem) -> None:
+        if self._filling or item.column() != 1:
+            return
+        key = item.data(Qt.UserRole)
+        if not key:
+            return
+        kind = self._current_kind()
+        picked = self._picked_keys(kind)
+        if item.checkState() == Qt.Checked:
+            picked.add(key)
+        else:
+            picked.discard(key)
+        self._picked[kind] = picked
+        self._refresh_picked_hint()
+
+    def _set_all_ticked(self, on: bool) -> None:
+        kind = self._current_kind()
+        self._picked[kind] = None if on else set()
+        self._filling = True
+        try:
+            for row in range(self._table.rowCount()):
+                it = self._table.item(row, 1)
+                if it is not None and it.data(Qt.UserRole):
+                    it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+        finally:
+            self._filling = False
+        self._refresh_picked_hint()
+
+    def _refresh_picked_hint(self) -> None:
+        kind = self._current_kind()
+        total = len(self._labels_for_kind(kind))
+        all_keys = {label.casefold() for label in self._labels_for_kind(kind)}
+        n = len(self._picked_keys(kind) & all_keys)
+        if total and n == total:
+            self._picked_hint.setText(f"All {total} ticked")
+        else:
+            self._picked_hint.setText(f"{n} of {total} ticked")
+
     def _refill_table(self) -> None:
+        self._filling = True
+        try:
+            self._refill_table_rows()
+        finally:
+            self._filling = False
+        self._refresh_picked_hint()
+
+    def _refill_table_rows(self) -> None:
         kind = self._current_kind()
         labels = self._labels_for_kind(kind)
         bucket = self._draft.get(kind) or {}
+        picked = self._picked_keys(kind)
         self._spins.clear()
         self._table.clearSpans()
         self._table.setRowCount(len(labels))
@@ -253,7 +354,14 @@ class LookbackOverridesDialog(QDialog):
             self._table.setItem(row, 0, sn)
 
             name = QTableWidgetItem(label)
-            name.setFlags(name.flags() & ~Qt.ItemIsEditable)
+            name.setFlags(
+                (name.flags() & ~Qt.ItemIsEditable)
+                | Qt.ItemIsUserCheckable
+                | Qt.ItemIsEnabled
+            )
+            name.setData(Qt.UserRole, key)
+            name.setCheckState(Qt.Checked if key in picked else Qt.Unchecked)
+            name.setToolTip("Tick to include this value in the duplicate review")
             self._table.setItem(row, 1, name)
 
             spin = QSpinBox()
@@ -292,6 +400,16 @@ class LookbackOverridesDialog(QDialog):
         self._draft.get(kind, {}).pop(key, None)
 
     def _accept(self) -> None:
+        kind = self._current_kind()
+        all_keys = {label.casefold() for label in self._labels_for_kind(kind)}
+        if all_keys and not (self._picked_keys(kind) & all_keys):
+            self._picked_hint.setText("Tick at least one value (or press All)")
+            self._picked_hint.setStyleSheet(
+                "font-size:11px;font-weight:600;color:#DC2626;"
+                "font-family:'Segoe UI',sans-serif;"
+            )
+            return
+        self._result_scope = self._compute_scope()
         self._flush_visible_spins_into_draft()
         cleaned = empty_lookback_overrides()
         for kind in ("item", "description"):
