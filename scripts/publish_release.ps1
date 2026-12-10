@@ -42,7 +42,11 @@ if ($ObjectPrefix -eq ".") { $ObjectPrefix = "" }
 $ObjectPrefix = $ObjectPrefix.Replace("\", "/")
 $ReleaseDir = Join-Path $Root "releases"
 
-python "scripts\create_signed_release.py" `
+. (Join-Path $PSScriptRoot "resolve_python.ps1")
+$Python = Resolve-ProjectPython -Root $Root
+Write-Host "Using Python: $($Python -join ' ')"
+
+Invoke-ProjectPython $Python "scripts\create_signed_release.py" `
     --installer $Installer `
     --version $Version `
     --sequence $Sequence `

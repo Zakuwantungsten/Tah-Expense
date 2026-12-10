@@ -42,16 +42,25 @@ if ($ProductionEnv -notmatch '(?m)^API_BASE_URL=https://api\.meedexpe\.com\s*$')
     throw "API_BASE_URL must be https://api.meedexpe.com for production builds."
 }
 
+. (Join-Path $PSScriptRoot "resolve_python.ps1")
+$Python = Resolve-ProjectPython -Root $Root
+Write-Host "Using Python: $($Python -join ' ')"
+
 try {
     Remove-Item -Force $BuildEnv -ErrorAction SilentlyContinue
     Copy-Item -Force ".env.production" $BuildEnv
 
     Write-Host "Installing pinned application and build dependencies..."
-    python -m pip install -q -r requirements.txt pyinstaller
-    if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
+    # pip writes harmless warnings to stderr; keep them from tripping
+    # $ErrorActionPreference = "Stop" when output is redirected.
+    $ErrorActionPreference = "Continue"
+    Invoke-ProjectPython $Python -m pip install -q -r requirements.txt pyinstaller
+    $pipExit = $LASTEXITCODE
+    $ErrorActionPreference = "Stop"
+    if ($pipExit -ne 0) { throw "Dependency installation failed." }
 
     Write-Host "Building desktop version $Version..."
-    python -m PyInstaller --noconfirm --clean tahmeed.spec
+    Invoke-ProjectPython $Python -m PyInstaller --noconfirm --clean tahmeed.spec
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 
     $Iscc = Find-Iscc
