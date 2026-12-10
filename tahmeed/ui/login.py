@@ -885,6 +885,20 @@ class LoginWindow(QWidget):
             self._login_btn.setText("  Sign In")
             self._login_btn.setIcon(QIcon(_icon_pixmap("login", 18, "#FFFFFF")))
             return
+        except Exception:
+            # Anything unexpected used to kill this task silently and leave
+            # the button stuck on "Signing in…" forever. Log it and recover.
+            import logging
+
+            logging.getLogger("tahmeed.login").exception("Sign-in failed unexpectedly")
+            self._login_error.setText(
+                "Sign-in failed unexpectedly. Please try again; if it keeps "
+                "happening, send the desktop log to support."
+            )
+            self._login_btn.setEnabled(True)
+            self._login_btn.setText("  Sign In")
+            self._login_btn.setIcon(QIcon(_icon_pixmap("login", 18, "#FFFFFF")))
+            return
         if user is None:
             self._login_error.setText("Invalid username or password.")
             self._password.clear()

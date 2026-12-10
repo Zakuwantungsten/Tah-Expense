@@ -93,7 +93,14 @@ class ApiClient:
                     keepalive_expiry=60.0,
                 ),
                 transport=self._transport,
-                headers={"Accept": "application/json"},
+                headers={
+                    "Accept": "application/json",
+                    # Only encodings the stdlib decodes. httpx otherwise
+                    # advertises zstd / br whenever ``zstandard`` / ``brotli``
+                    # merely import — a half-bundled zstandard in a frozen
+                    # build then crashed every reply (sign-in hung in 4.8.12).
+                    "Accept-Encoding": "gzip, deflate",
+                },
                 verify=verify,
             )
         return self._client

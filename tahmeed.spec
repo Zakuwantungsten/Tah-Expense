@@ -51,7 +51,10 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # zstandard is not an app dependency. A stray global install got bundled
+    # as compiled .pyd files without its Python package (4.8.12), so
+    # ``import zstandard`` succeeded but was empty and broke httpx decoding.
+    excludes=["zstandard"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

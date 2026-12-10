@@ -33,6 +33,12 @@ _BTN_STYLE = """
     }
     QPushButton:hover { background-color: #F48C06; }
     QPushButton:pressed { background-color: #DC2F02; }
+    /* Faded while the installer downloads — without this rule the disabled
+       button kept the full orange look and seemed clickable. */
+    QPushButton:disabled {
+        background-color: #F6C9A8;
+        color: #FFF7F0;
+    }
 """
 
 
@@ -151,7 +157,9 @@ class UpdateDialog(QDialog):
         self.progress.setValue(0)
         self.progress.show()
         self.action_btn.setEnabled(False)
+        self.action_btn.setText("Downloading…")
         self.later_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
         self.cancel_btn.show()
         self.hint.setText("Downloading signed installer…")
         self._thread = QThread(self)
@@ -169,10 +177,13 @@ class UpdateDialog(QDialog):
 
     @Slot(int, int)
     def _on_progress(self, received: int, total: int) -> None:
-        self.progress.setValue(int(received * 100 / total))
+        pct = int(received * 100 / total) if total else 0
+        self.progress.setValue(pct)
         self.progress.setFormat(
             f"{received / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MiB"
         )
+        if not self._ready_path:
+            self.action_btn.setText(f"Downloading… {pct}%")
 
     @Slot(str)
     def _show_ready(self, path: str) -> None:
@@ -196,6 +207,8 @@ class UpdateDialog(QDialog):
     def _download_failed(self, message: str) -> None:
         self.progress.hide()
         self.cancel_btn.hide()
+        self.cancel_btn.setEnabled(True)
+        self.action_btn.setText("Download Update")
         self.action_btn.setEnabled(True)
         self.later_btn.setEnabled(not self._info.required)
         self.hint.setText("The update was not staged. You can try again.")

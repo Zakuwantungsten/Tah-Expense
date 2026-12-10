@@ -306,3 +306,21 @@ def test_successful_call_reports_success_to_monitor(monkeypatch) -> None:
 
     asyncio.run(scenario())
     assert successes == [True]
+
+
+def test_only_stdlib_encodings_are_advertised() -> None:
+    """Never ask for zstd / br: a half-bundled zstandard in the frozen app made
+    httpx crash on every compressed reply and sign-in hung (4.8.12)."""
+    seen: list[str] = []
+
+    async def scenario() -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers.get("accept-encoding", ""))
+            return httpx.Response(200, json={"ok": True})
+
+        client = ApiClient("https://api.test", transport=httpx.MockTransport(handler))
+        await client.request("GET", "health/live", auth=False)
+        await client.close()
+
+    asyncio.run(scenario())
+    assert seen == ["gzip, deflate"]
