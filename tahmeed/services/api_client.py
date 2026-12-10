@@ -229,14 +229,36 @@ class ApiClient:
         httpx.WriteError,
         httpx.RemoteProtocolError,
     )
+    # POST only because the query is too big for a URL: these change nothing
+    # on the server, so a dropped socket can be resent like a GET. Without
+    # this, Rescan in Possible duplicates failed with "ReadError" whenever the
+    # pooled connection had gone stale while the dialog sat open.
+    _READ_ONLY_POST_PATHS = frozenset({
+        "v1/transactions/check-duplicates",
+        "v1/transactions/check-duplicates/bulk",
+        "v1/accountant/reports/categories/usage-totals",
+        "v1/accountant/reports/payees/usage-totals",
+        "v1/feeds/zambia-parking/sheet-exists",
+        "v1/feeds/zambia-parking/existing-sheet-labels",
+        "v1/feeds/zambia-parking/content-hash-matches",
+    })
     # Pauses before attempt 2 and 3 (seconds).
     RETRY_DELAYS: tuple[float, ...] = (0.25, 0.75)
 
-    def _can_retry(self, method: str, exc: Exception) -> bool:
+    def _is_retry_safe(self, method: str, path: str) -> bool:
+        method = method.upper()
+        if method in self._IDEMPOTENT_METHODS:
+            return True
+        return (
+            method == "POST"
+            and (path or "").strip("/").split("?", 1)[0] in self._READ_ONLY_POST_PATHS
+        )
+
+    def _can_retry(self, method: str, exc: Exception, path: str = "") -> bool:
         if isinstance(exc, self._NOT_SENT_ERRORS):
             return True
         if isinstance(exc, self._STALE_CONNECTION_ERRORS):
-            return method.upper() in self._IDEMPOTENT_METHODS
+            return self._is_retry_safe(method, path)
         return False
 
     async def _request_with_retry(
@@ -254,7 +276,7 @@ class ApiClient:
                     method, path, headers=headers, **kwargs
                 )
             except httpx.RequestError as exc:
-                if attempt < len(delays) and self._can_retry(method, exc):
+                if attempt < len(delays) and self._can_retry(method, exc, path):
                     await asyncio.sleep(delays[attempt])
                     attempt += 1
                     continue

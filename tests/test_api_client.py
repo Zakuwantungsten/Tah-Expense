@@ -324,3 +324,29 @@ def test_only_stdlib_encodings_are_advertised() -> None:
 
     asyncio.run(scenario())
     assert seen == ["gzip, deflate"]
+
+
+def test_read_only_post_duplicate_check_is_retried(monkeypatch) -> None:
+    """Rescan in Possible duplicates: a stale socket must not fail the scan."""
+    _no_retry_delay(monkeypatch)
+    calls = 0
+
+    async def scenario() -> None:
+        nonlocal calls
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise httpx.ReadError("", request=request)
+            return httpx.Response(200, json={"results": []})
+
+        client = ApiClient("https://api.test", transport=httpx.MockTransport(handler))
+        client.set_tokens({"access_token": "access", "refresh_token": "refresh"})
+        assert await client.request(
+            "POST", "v1/transactions/check-duplicates/bulk", json={}
+        ) == {"results": []}
+        await client.close()
+
+    asyncio.run(scenario())
+    assert calls == 2

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from tahmeed.models.transaction import Transaction
 from tahmeed.services.duplicate_review import (
@@ -358,8 +358,8 @@ def test_checkbox_is_checked_accepts_checkstate_and_int():
     assert _checkbox_is_checked(0) is False
 
 
-def test_duplicate_review_context_chips_scroll_when_many(qapp=None):
-    """Few facets stay inline; many Descriptions become a scrollable chip strip."""
+def test_duplicate_review_context_facets_dropdown_when_many(qapp=None):
+    """Few facets stay inline chips; many become a searchable multi-select dropdown."""
     _app()
     few = [
         DuplicateReviewItem(
@@ -382,8 +382,24 @@ def test_duplicate_review_context_chips_scroll_when_many(qapp=None):
         for i in range(4)
     ]
     dlg_few = DuplicateReviewDialog(few, dup_days=5)
-    strips_few = dlg_few._context_frame.findChildren(QScrollArea)
-    assert strips_few == []
+    # Few values stay inline chips — no dropdown.
+    assert dlg_few._facet_combos == {}
+    chips = [
+        c
+        for c in dlg_few._context_frame.findChildren(QPushButton)
+        if getattr(c, "kind", None) == "item"
+    ]
+    assert {c.facet_value for c in chips} == {"PARKING", "DIESEL"}
+    # Chips toggle several values at once.
+    for chip in chips:
+        chip = next(
+            c
+            for c in dlg_few._context_frame.findChildren(QPushButton)
+            if getattr(c, "facet_value", None) == chip.facet_value
+        )
+        chip.click()
+    assert dlg_few._item_filters == {"PARKING", "DIESEL"}
+    assert dlg_few._table.rowCount() == 8
 
     many = [
         DuplicateReviewItem(
@@ -406,18 +422,28 @@ def test_duplicate_review_context_chips_scroll_when_many(qapp=None):
         for i in range(10)
     ]
     dlg_many = DuplicateReviewDialog(many, dup_days=5)
-    strips = dlg_many._context_frame.findChildren(QScrollArea)
-    assert len(strips) >= 1
-    # All description chips exist (not capped at 12) with counts.
-    desc_chip = next(
-        c
-        for c in dlg_many._context_frame.findChildren(QPushButton)
-        if getattr(c, "facet_value", None) == "UNIQUE DESCRIPTION 09"
-    )
-    assert "(1)" in desc_chip.text()
-    desc_chip.click()
+    # Many descriptions → one searchable dropdown, no sideways chip strip.
+    combo = dlg_many._facet_combos["description"]
+    assert combo.summary_text() == "All 10 descriptions"
+    rows = [combo.model().item(r).text() for r in range(1, combo.model().rowCount())]
+    assert len(rows) == 10
+    assert any(t.startswith("UNIQUE DESCRIPTION 09") and t.endswith("1") for t in rows)
+    # Items (3 values) stay chips.
+    assert "item" not in dlg_many._facet_combos
+
+    combo.set_selected_keys(["UNIQUE DESCRIPTION 09"])
     assert dlg_many._desc_filter == "UNIQUE DESCRIPTION 09"
     assert dlg_many._table.rowCount() == 2
+
+    combo.set_selected_keys(["UNIQUE DESCRIPTION 01", "UNIQUE DESCRIPTION 02"])
+    assert dlg_many._desc_filters == {"UNIQUE DESCRIPTION 01", "UNIQUE DESCRIPTION 02"}
+    assert dlg_many._desc_filter is None
+    assert dlg_many._table.rowCount() == 4
+    assert combo.summary_text() == "2 of 10 descriptions" or "," in combo.summary_text()
+
+    combo.reset_to_all()
+    assert dlg_many._desc_filters == set()
+    assert dlg_many._table.rowCount() == 20
 
 
 def test_duplicate_review_dialog_pills_filter_and_rescan(qapp=None):

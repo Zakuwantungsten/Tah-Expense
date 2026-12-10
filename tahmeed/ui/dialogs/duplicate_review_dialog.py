@@ -23,9 +23,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLayout,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -49,6 +47,7 @@ from tahmeed.services.duplicate_review import (
     normalize_lookback_overrides,
 )
 from tahmeed.ui.dialogs.lookback_overrides_dialog import LookbackOverridesDialog
+from tahmeed.ui.widgets.checkable_multi_combo import CheckableMultiCombo
 from tahmeed.ui.widgets.loading_overlay import LoadingOverlay
 
 _WHITE = "#FFFFFF"
@@ -61,7 +60,8 @@ _AMBER = "#B45309"
 _NEW_BG = "#FEE2E2"       # light red — candidate being saved
 _EXISTING_BG = "#fff8f0"  # matches register saved/expense row tint
 _ROW_H = 22
-# At/under this many facets → compact inline chips; above → scrollable strip.
+# At/under this many facets → compact inline chips; above → a searchable
+# multi-select dropdown (count on every row) instead of a sideways strip.
 _CHIP_INLINE_MAX = 6
 
 _HEADERS = (
@@ -74,6 +74,40 @@ _HEADERS = (
     "Amount",
     "Item",
 )
+
+
+def _chevron_icon_url() -> str:
+    """Grey ▾ chevron for the facet dropdowns (stylesheet image url).
+
+    Painted once into the cache folder like the login checkmark, so the frozen
+    build needs no extra bundled asset. Empty string if it cannot be written.
+    """
+    try:
+        from pathlib import Path
+
+        from PySide6.QtCore import QPointF, QStandardPaths
+        from PySide6.QtGui import QPainter, QPen, QPixmap
+
+        cache = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
+        cache.mkdir(parents=True, exist_ok=True)
+        path = cache / "meedexpe_chevron_down.png"
+        if not path.is_file():
+            pm = QPixmap(20, 20)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            pen = QPen(QColor(_T2))
+            pen.setWidthF(2.2)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            p.drawLine(QPointF(5.0, 8.0), QPointF(10.0, 13.0))
+            p.drawLine(QPointF(10.0, 13.0), QPointF(15.0, 8.0))
+            p.end()
+            pm.save(str(path), "PNG")
+        return path.as_posix()
+    except Exception:
+        return ""
 
 
 def _checkbox_is_checked(state: object) -> bool:
@@ -277,8 +311,10 @@ class DuplicateReviewDialog(QDialog):
                     self._checked_by_row[row] = True
 
         self._source_filter: str = "all"
-        self._item_filter: str | None = None
-        self._desc_filter: str | None = None
+        # Ticked item / description facet labels; empty = all.
+        self._item_filters: Set[str] = set()
+        self._desc_filters: Set[str] = set()
+        self._facet_combos: Dict[str, CheckableMultiCombo] = {}
         # Custom focus from the Custom… dialog; None = All. Kept across rescans.
         self._scope: DuplicateScope | None = None
         self._visible_items: List[DuplicateReviewItem] = []
@@ -297,6 +333,24 @@ class DuplicateReviewDialog(QDialog):
         self.setStyleSheet(f"background:{_WHITE}; color:{_T1};")
         self._build()
         self._rebuild_filters_and_table()
+
+    # Single-value view of the facet filters (Custom… focus, older callers):
+    # the one ticked label, or None for all / several.
+    @property
+    def _item_filter(self) -> str | None:
+        return next(iter(self._item_filters)) if len(self._item_filters) == 1 else None
+
+    @_item_filter.setter
+    def _item_filter(self, value: str | None) -> None:
+        self._item_filters = set() if value is None else {value}
+
+    @property
+    def _desc_filter(self) -> str | None:
+        return next(iter(self._desc_filters)) if len(self._desc_filters) == 1 else None
+
+    @_desc_filter.setter
+    def _desc_filter(self, value: str | None) -> None:
+        self._desc_filters = set() if value is None else {value}
 
     def done(self, r: int) -> None:  # noqa: N802
         """Exit modal exec() for Accept / Reject / RESCAN.
@@ -658,14 +712,13 @@ class DuplicateReviewDialog(QDialog):
         )
         self._table.verticalHeader().setDefaultSectionSize(_ROW_H)
         hdr = self._table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        # Short columns are sized to their full text in _fit_columns (Qt's
+        # ResizeToContents measured with the wrong font and cut them to "…");
+        # Description and Item share whatever width is left.
+        for col in range(len(_HEADERS)):
+            hdr.setSectionResizeMode(col, QHeaderView.Fixed)
         hdr.setSectionResizeMode(4, QHeaderView.Stretch)
-        hdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(6, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(7, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(7, QHeaderView.Stretch)
         root.addWidget(self._table, 1)
 
         buttons = QDialogButtonBox()
@@ -843,7 +896,22 @@ class DuplicateReviewDialog(QDialog):
     def _add_trucks_counter(self) -> None:
         """Compact Trucks label + sidebar-style count badge (no per-truck pills)."""
         base = self._source_base_items()
-        n_trucks = len(group_counts(base)["truck"])
+        grouped = group_counts(base)
+        n_trucks = len(grouped["truck"])
+        n_items = len(grouped["item"])
+        n_descs = len(grouped["description"])
+        if base:
+            summary = QLabel(
+                f"{n_items} item{'s' if n_items != 1 else ''} · "
+                f"{n_descs} description{'s' if n_descs != 1 else ''} · "
+                f"{len(base)} duplicate{'s' if len(base) != 1 else ''}"
+            )
+            summary.setObjectName("dupFacetSummary")
+            summary.setStyleSheet(
+                f"font-size:11px;color:{_T2};font-family:'Segoe UI',sans-serif;"
+                "padding-right:8px;"
+            )
+            self._source_row.addWidget(summary)
         trucks_lbl = QLabel("Trucks")
         trucks_lbl.setStyleSheet(
             f"font-size:11px;font-weight:600;color:{_T2};"
@@ -874,113 +942,133 @@ class DuplicateReviewDialog(QDialog):
 
     def _rebuild_context_chips(self) -> None:
         self._clear_layout(self._context_layout)
+        self._facet_combos.clear()
         base = self._source_base_items()
         counts = group_counts(base)
         items_c = counts["item"]
         descs_c = counts["description"]
 
         # Drop facet filters that no longer exist under the source filter.
-        if self._item_filter is not None and self._item_filter not in items_c:
-            self._item_filter = None
-        if self._desc_filter is not None and self._desc_filter not in descs_c:
-            self._desc_filter = None
+        self._item_filters &= set(items_c)
+        self._desc_filters &= set(descs_c)
 
         if not base:
             self._context_frame.hide()
             return
 
-        def _add_chip_row(title: str, kind: str, counter) -> None:
+        # Items and Descriptions share one compact row.
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.setContentsMargins(0, 0, 0, 0)
+        added = 0
+        for title, kind, counter in (
+            ("Items", "item", items_c),
+            ("Descriptions", "description", descs_c),
+        ):
             if not counter:
-                return
+                continue
             entries = sorted(
                 counter.items(), key=lambda kv: (-kv[1], kv[0].casefold())
             )
-            use_strip = len(entries) > _CHIP_INLINE_MAX
-            row = QHBoxLayout()
-            row.setSpacing(4)
-            row.setContentsMargins(0, 0, 0, 0)
-            lbl = QLabel(title)
-            lbl.setStyleSheet(
-                f"font-size:10px;font-weight:600;color:{_T2};"
-                "font-family:'Segoe UI',sans-serif;"
-            )
-            row.addWidget(lbl)
-
-            chips_host = QWidget()
-            chips_lay = QHBoxLayout(chips_host)
-            chips_lay.setContentsMargins(0, 1, 0, 1)
-            chips_lay.setSpacing(4)
-            if use_strip:
-                # Fixed content width so the scroll area can pan horizontally.
-                chips_lay.setSizeConstraint(QLayout.SetFixedSize)
-
-            active = self._item_filter if kind == "item" else self._desc_filter
-            # Scroll strip can show longer labels; inline stays compact.
-            label_cap = 40 if use_strip else 28
-            for label, count in entries:
-                chip = _ContextChip(
-                    kind, label, int(count), max_label_len=label_cap
-                )
-                override_days = (self._lookback_overrides.get(kind) or {}).get(
-                    label.casefold()
-                )
-                if override_days is not None:
-                    chip.setText(f"{chip.text()} · {override_days}d")
-                    chip.setToolTip(
-                        f"{kind.title()}: {label} — {count} duplicate"
-                        f"{'' if count == 1 else 's'}; custom lookback "
-                        f"{override_days} day{'s' if override_days != 1 else ''}"
-                    )
-                chip.setChecked(active == label)
-                # Ignore signal payload (bool/CheckState) — only kind/label matter.
-                chip.clicked.connect(
-                    lambda *_args, k=kind, lab=label: self._on_context_chip(k, lab)
-                )
-                chips_lay.addWidget(chip)
-
-            if use_strip:
-                scroll = QScrollArea()
-                scroll.setObjectName("dupContextChipStrip")
-                scroll.setWidgetResizable(False)
-                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-                scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-                scroll.setFrameShape(QFrame.NoFrame)
-                scroll.setFixedHeight(34)
-                scroll.setStyleSheet(
-                    "QScrollArea#dupContextChipStrip{"
-                    "background:transparent;border:none;}"
-                    "QScrollBar:horizontal{height:7px;background:transparent;"
-                    "margin:0 2px 0 2px;}"
-                    "QScrollBar::handle:horizontal{background:#D1D5DB;"
-                    "border-radius:3px;min-width:28px;}"
-                    "QScrollBar::handle:horizontal:hover{background:#9CA3AF;}"
-                    "QScrollBar::add-line:horizontal,"
-                    "QScrollBar::sub-line:horizontal{width:0;height:0;}"
-                    "QScrollBar::add-page:horizontal,"
-                    "QScrollBar::sub-page:horizontal{background:transparent;}"
-                )
-                scroll.setWidget(chips_host)
-                scroll.setToolTip(
-                    f"Scroll to see all {len(entries)} {title.casefold()} "
-                    f"with duplicate counts"
-                )
-                row.addWidget(scroll, 1)
+            if added:
+                row.addSpacing(14)
+            if len(entries) > _CHIP_INLINE_MAX:
+                self._add_facet_dropdown(row, title, kind, entries)
             else:
-                chips_lay.addStretch()
-                row.addWidget(chips_host, 1)
+                self._add_facet_chips(row, title, kind, entries)
+            added += 1
+        row.addStretch()
+        self._context_layout.addLayout(row)
+        self._context_frame.setVisible(added > 0)
 
-            self._context_layout.addLayout(row)
+    def _facet_filters(self, kind: str) -> Set[str]:
+        return self._item_filters if kind == "item" else self._desc_filters
 
-        _add_chip_row("Items", "item", items_c)
-        _add_chip_row("Descriptions", "description", descs_c)
-        self._context_frame.setVisible(self._context_layout.count() > 0)
+    def _facet_override_days(self, kind: str, label: str) -> int | None:
+        return (self._lookback_overrides.get(kind) or {}).get(label.casefold())
+
+    def _facet_row_label(self, title: str) -> QLabel:
+        lbl = QLabel(title)
+        lbl.setStyleSheet(
+            f"font-size:10px;font-weight:600;color:{_T2};"
+            "font-family:'Segoe UI',sans-serif;"
+        )
+        return lbl
+
+    def _add_facet_chips(self, row: QHBoxLayout, title: str, kind: str, entries) -> None:
+        """Few values: inline toggle chips (several may be on at once)."""
+        row.addWidget(self._facet_row_label(title))
+        active = self._facet_filters(kind)
+        for label, count in entries:
+            chip = _ContextChip(kind, label, int(count))
+            override_days = self._facet_override_days(kind, label)
+            if override_days is not None:
+                chip.setText(f"{chip.text()} · {override_days}d")
+                chip.setToolTip(
+                    f"{kind.title()}: {label} — {count} duplicate"
+                    f"{'' if count == 1 else 's'}; custom lookback "
+                    f"{override_days} day{'s' if override_days != 1 else ''}"
+                )
+            chip.setChecked(label in active)
+            # Ignore signal payload (bool/CheckState) — only kind/label matter.
+            chip.clicked.connect(
+                lambda *_args, k=kind, lab=label: self._on_context_chip(k, lab)
+            )
+            row.addWidget(chip)
+
+    def _add_facet_dropdown(self, row: QHBoxLayout, title: str, kind: str, entries) -> None:
+        """Many values: searchable multi-select with a count on every row."""
+        noun = title.casefold()
+        total_dups = sum(int(c) for _, c in entries)
+        combo = CheckableMultiCombo(
+            f"All {len(entries)} {noun}",
+            noun_plural=f"of {len(entries)} {noun}",
+            searchable=True,
+        )
+        combo.setObjectName(f"dupFacetCombo_{kind}")
+        combo.setFixedHeight(26)
+        combo.setMinimumWidth(220)
+        combo.setMaximumWidth(340)
+        # Visible chevron so it reads as a dropdown, not a text box.
+        chevron = _chevron_icon_url()
+        arrow = (
+            f'QComboBox::down-arrow{{image:url("{chevron}");width:10px;height:10px;}}'
+            if chevron
+            else ""
+        )
+        combo.setStyleSheet(
+            "QComboBox::drop-down{border:none;width:24px;}"
+            + arrow
+            # Tight list rows (the Windows default is ~38px per row).
+            + "QComboBox QAbstractItemView::item{min-height:20px;padding:1px 4px;}"
+        )
+        options = []
+        for label, count in entries:
+            text = f"{label}   ·  {int(count)}"
+            override_days = self._facet_override_days(kind, label)
+            if override_days is not None:
+                text += f"   ·  {override_days}d lookback"
+            options.append((text, label))
+        combo.set_options_with_keys(options, keep_selected=False, emit=False)
+        combo.set_selected_keys(sorted(self._facet_filters(kind)), emit=False)
+        combo.setToolTip(
+            f"{len(entries)} {noun} with {total_dups} possible duplicate"
+            f"{'' if total_dups == 1 else 's'}. Type to search; tick one or "
+            f"more to show only those, or tick All {noun}."
+        )
+        combo.selectionChanged.connect(
+            lambda k=kind, c=combo: self._on_facet_combo(k, c)
+        )
+        self._facet_combos[kind] = combo
+        row.addWidget(self._facet_row_label(title))
+        row.addWidget(combo, 1)
 
     def _filtered_items(self) -> List[DuplicateReviewItem]:
         return filter_duplicate_items(
             self._scoped_items(),
             source=self._source_filter,  # type: ignore[arg-type]
-            item=self._item_filter,
-            description=self._desc_filter,
+            item=self._item_filters,
+            description=self._desc_filters,
         )
 
     def _refill_table(self) -> None:
@@ -1001,6 +1089,26 @@ class DuplicateReviewDialog(QDialog):
             self._fill_existing_row(old_r, item)
             self._table.setRowHeight(new_r, _ROW_H)
             self._table.setRowHeight(old_r, _ROW_H)
+        self._fit_columns()
+
+    def _fit_columns(self) -> None:
+        """Give Save / New / # / Date / Truck / Amount their full text width."""
+        from PySide6.QtGui import QFont, QFontMetrics
+
+        font = QFont("Segoe UI")
+        font.setPixelSize(11)
+        font.setBold(True)  # widest case: bold "New" / "Existing" labels
+        fm = QFontMetrics(font)
+        pad = 18
+        for col in (0, 1, 2, 3, 5, 6):
+            width = fm.horizontalAdvance(_HEADERS[col]) + pad
+            for r in range(self._table.rowCount()):
+                it = self._table.item(r, col)
+                if it is not None and it.text():
+                    width = max(width, fm.horizontalAdvance(it.text()) + pad)
+            if col == 0:
+                width = max(width, 44)  # Save checkbox
+            self._table.setColumnWidth(col, width)
 
     def _on_source_pill(self, key: str) -> None:
         if key == self._source_filter:
@@ -1015,11 +1123,26 @@ class DuplicateReviewDialog(QDialog):
         self._rebuild_filters_and_table()
 
     def _on_context_chip(self, kind: str, label: str) -> None:
-        if kind == "item":
-            self._item_filter = None if self._item_filter == label else label
+        active = self._facet_filters(kind)
+        if label in active:
+            active.discard(label)
         else:
-            self._desc_filter = None if self._desc_filter == label else label
+            active.add(label)
         self._rebuild_filters_and_table()
+
+    def _on_facet_combo(self, kind: str, combo: CheckableMultiCombo) -> None:
+        """Ticks in the open dropdown filter the table live.
+
+        Only the table refreshes: rebuilding the facet rows would destroy the
+        dropdown while its list is still open.
+        """
+        chosen = set(combo.selected_values())
+        if kind == "item":
+            self._item_filters = chosen
+        else:
+            self._desc_filters = chosen
+        self._sync_visible_checks_into_map()
+        self._refill_table()
 
     def _fill_new_row(self, r: int, item: DuplicateReviewItem) -> None:
         wrap = QWidget()
@@ -1179,7 +1302,7 @@ class DuplicateReviewDialog(QDialog):
 
     def _custom_lookback_initial_kind(self) -> str:
         """Prefer Description when that facet is active; else Item."""
-        if self._desc_filter is not None and self._item_filter is None:
+        if self._desc_filters and not self._item_filters:
             return "description"
         return "item"
 

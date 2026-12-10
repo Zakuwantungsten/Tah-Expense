@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Literal, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
 from tahmeed.models.transaction import Transaction
 
@@ -94,25 +94,39 @@ def filter_duplicate_items(
     *,
     source: DupSourceFilter = "all",
     truck: str | None = None,
-    item: str | None = None,
-    description: str | None = None,
+    item: "str | Collection[str] | None" = None,
+    description: "str | Collection[str] | None" = None,
 ) -> List[DuplicateReviewItem]:
-    """Filter review pairs by source kind and truck/item/description facets."""
+    """Filter review pairs by source kind and truck/item/description facets.
+
+    *item* / *description* take one facet label or several (any match);
+    ``None`` or an empty collection means no filter.
+    """
+    items_want = _facet_set(item)
+    descs_want = _facet_set(description)
     out: List[DuplicateReviewItem] = []
     for entry in items:
         if source != "all" and dup_source_kind(entry) != source:
             continue
         if truck is not None and truck_facet_label(entry.truck_number) != truck:
             continue
-        if item is not None and item_facet_label(entry.item) != item:
+        if items_want and item_facet_label(entry.item) not in items_want:
             continue
         if (
-            description is not None
-            and description_facet_label(entry.description) != description
+            descs_want
+            and description_facet_label(entry.description) not in descs_want
         ):
             continue
         out.append(entry)
     return out
+
+
+def _facet_set(value: "str | Collection[str] | None") -> frozenset:
+    if value is None:
+        return frozenset()
+    if isinstance(value, str):
+        return frozenset({value})
+    return frozenset(str(v) for v in value)
 
 
 LookbackOverrideKind = Literal["item", "description"]
