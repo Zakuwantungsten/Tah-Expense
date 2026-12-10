@@ -538,6 +538,8 @@ class LoginWindow(QWidget):
     def __init__(self):
         super().__init__()
         self._t = _theme()
+        # Splash shown from Sign In until the dashboard is up (see _do_login).
+        self._signin_splash = None
         self.setWindowTitle(APP_NAME)
         # Compact shell — form is 360px wide; avoid large empty bands around it.
         self.setFixedSize(880, 440)
@@ -873,6 +875,10 @@ class LoginWindow(QWidget):
             self._login_btn.setIcon(QIcon(_icon_pixmap("login", 18, "#FFFFFF")))
             return
 
+        # Brand splash from the moment Sign In is pressed until the dashboard
+        # is up (main.py reuses this same splash) — no silent form wait.
+        self._show_signin_splash()
+
         try:
             user = await authenticate(username, password)
         except ApiError as exc:
@@ -880,10 +886,9 @@ class LoginWindow(QWidget):
             detail = str(exc).strip()
             if len(detail) > 120 or "\n" in detail or "Traceback" in detail:
                 detail = "Sign-in failed. Please try again."
-            self._login_error.setText(detail or "Sign-in failed. Please try again.")
-            self._login_btn.setEnabled(True)
-            self._login_btn.setText("  Sign In")
-            self._login_btn.setIcon(QIcon(_icon_pixmap("login", 18, "#FFFFFF")))
+            self._restore_after_failed_signin(
+                detail or "Sign-in failed. Please try again."
+            )
             return
         except Exception:
             # Anything unexpected used to kill this task silently and leave
@@ -891,26 +896,58 @@ class LoginWindow(QWidget):
             import logging
 
             logging.getLogger("tahmeed.login").exception("Sign-in failed unexpectedly")
-            self._login_error.setText(
+            self._restore_after_failed_signin(
                 "Sign-in failed unexpectedly. Please try again; if it keeps "
                 "happening, send the desktop log to support."
             )
-            self._login_btn.setEnabled(True)
-            self._login_btn.setText("  Sign In")
-            self._login_btn.setIcon(QIcon(_icon_pixmap("login", 18, "#FFFFFF")))
             return
         if user is None:
-            self._login_error.setText("Invalid username or password.")
             self._password.clear()
-            self._login_btn.setEnabled(True)
-            self._login_btn.setText("  Sign In")
-            self._login_btn.setIcon(QIcon(_icon_pixmap("login", 18, "#FFFFFF")))
+            self._restore_after_failed_signin("Invalid username or password.")
             return
 
         self._persist_remember(username)
+        if self._signin_splash is not None:
+            self._signin_splash.set_status("Signed in — loading", pump=False)
         self.login_successful.emit(user)
         # Keep button disabled while this window is hidden; clear_fields()
         # re-enables it when the user logs out and returns here.
+
+    # Sign-in splash ------------------------------------------------------
+
+    def _show_signin_splash(self) -> None:
+        from tahmeed.ui.splash import SplashScreen
+
+        self._close_signin_splash()
+        splash = SplashScreen()
+        # pump=False: we are inside the _do_login asyncio task.
+        splash.show_centered(pump=False)
+        splash.set_status("Signing in", pump=False)
+        self._signin_splash = splash
+        self.hide()
+
+    def _close_signin_splash(self) -> None:
+        splash = getattr(self, "_signin_splash", None)
+        self._signin_splash = None
+        if splash is not None:
+            splash.close()
+            splash.deleteLater()
+
+    def take_signin_splash(self):
+        """Hand the live sign-in splash to the dashboard opener (or None)."""
+        splash = getattr(self, "_signin_splash", None)
+        self._signin_splash = None
+        return splash
+
+    def _restore_after_failed_signin(self, message: str) -> None:
+        self._close_signin_splash()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._login_error.setText(message)
+        self._login_btn.setEnabled(True)
+        self._login_btn.setText("  Sign In")
+        self._login_btn.setIcon(QIcon(_icon_pixmap("login", 18, "#FFFFFF")))
 
     # ------------------------------------------------------------------
     # First-run setup flow

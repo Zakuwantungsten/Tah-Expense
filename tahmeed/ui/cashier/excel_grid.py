@@ -6281,6 +6281,8 @@ class DailyRegister(QWidget):
                 self._redo()
                 return
             if key == Qt.Key_A:    self._table.selectAll();                    return
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                self._fill_selection_from_current();                           return
             if key == Qt.Key_D:    self._fill_down();                          return
             if key == Qt.Key_R:    self._fill_right();                         return
             if key == Qt.Key_Home: self._table.setCurrentCell(0, 0);          return
@@ -7545,49 +7547,136 @@ class DailyRegister(QWidget):
         if cleared_rows:
             self._flush_day_issues_source_changed(force=True)
 
+    def _fill_selection_from_current(self) -> None:
+        """Ctrl+Enter (Excel): put the active cell's value into every selected cell.
+
+        Works on saved rows while Edit mode is on (they become unsaved
+        changes) and on entry rows; read-only / locked cells are skipped.
+        """
+        cur_row, cur_col = self._table.currentRow(), self._table.currentColumn()
+        if cur_row < 0 or cur_col < 0:
+            return
+        targets = sorted(
+            {
+                (i.row(), i.column())
+                for i in self._table.selectedIndexes()
+                if (i.row(), i.column()) != (cur_row, cur_col)
+            }
+        )
+        targets = [(r, c) for r, c in targets if self._cell_editable(r, c)]
+        if not targets:
+            return
+        src = self._table.item(cur_row, cur_col)
+        text = src.text().strip() if src is not None else ""
+        checked = bool(src.data(Qt.UserRole)) if src is not None else False
+
+        self._push_undo_cells(self._snapshot_selection())
+        truck_cells: list = []
+        autofill_rows: set = set()
+        touched_rows: set = set()
+        self._bulk_mutating = True
+        prev = self._table.blockSignals(True)
+        try:
+            for row, col in targets:
+                touched_rows.add(row)
+                if col in CHECK_COLS:
+                    it = self._table.item(row, col) or QTableWidgetItem()
+                    it.setData(Qt.UserRole, checked)
+                    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
+                    self._table.setItem(row, col, it)
+                elif col == COL_RECEIPT:
+                    it = self._table.item(row, col) or QTableWidgetItem()
+                    it.setText(_receipt_paste_value(text))
+                    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
+                    self._table.setItem(row, col, it)
+                elif col in (COL_TZS, COL_USD):
+                    self._table.setItem(row, col, _amount_item_from_raw(text))
+                elif col == COL_TRUCK:
+                    self._table.setItem(row, col, QTableWidgetItem(text.upper()))
+                    if text:
+                        truck_cells.append((row, text))
+                else:
+                    self._table.setItem(row, col, QTableWidgetItem(_upper_text(col, text)))
+                    if col == COL_DESC and text:
+                        autofill_rows.add(row)
+            for row in touched_rows:
+                self._sync_row_date(row)
+        finally:
+            self._table.blockSignals(prev)
+            self._bulk_mutating = False
+        # _mark_dirty toggles signal blocking itself — call it with signals on.
+        for row in touched_rows:
+            if row < self._saved_count and self._edit_mode:
+                self._mark_dirty(row)
+        self._renumber()
+        self._finalize_truck_cells(truck_cells)
+        self._update_footer()
+        self._schedule_draft_autosave()
+        self._schedule_bulk_auto_fill_from_maps(autofill_rows)
+        self._flush_day_issues_source_changed(force=True)
+
     def _fill_down(self) -> None:
-        """Ctrl+D: copy the top row of the selection into all rows below it."""
+        """Ctrl+D: copy the top row of the selection into all rows below it.
+
+        Saved rows take part only while Edit mode is on (same rule as typing)."""
         items = self._table.selectedItems()
         if not items:
             return
-        self._push_undo_cells(self._snapshot_selection())
         rows = sorted(set(it.row() for it in items))
         cols = sorted(set(it.column() for it in items))
         if len(rows) < 2:
             return
+        selected = {(it.row(), it.column()) for it in items}
         source_row = rows[0]
-        cell_map = {(it.row(), it.column()): it for it in items}
+        pairs = [
+            (source_row, col, row, col)
+            for col in cols
+            if (source_row, col) in selected
+            for row in rows[1:]
+            if (row, col) in selected
+        ]
+        self._apply_cell_copies(pairs)
+
+    def _apply_cell_copies(self, pairs: list) -> None:
+        """Copy (src_row, src_col) -> (dst_row, dst_col) for every editable target,
+        with undo, dirty marking for saved rows in Edit mode, and the usual
+        follow-ups (truck finalize, footer, autosave, auto-fill)."""
+        targets = [
+            p for p in pairs
+            if p[3] not in READONLY_COLS and self._cell_editable(p[2], p[3])
+        ]
+        if not targets:
+            return
+        self._push_undo_cells(
+            {(r, c): self._serialize_cell(r, c) for _, _, r, c in targets}
+        )
         truck_cells: list = []
+        touched: set[int] = set()
         self._table.blockSignals(True)
-        for col in cols:
-            if col in READONLY_COLS:
-                continue
-            src = cell_map.get((source_row, col))
-            if src is None:
-                continue
-            for row in rows[1:]:
-                if row < self._saved_count:
-                    continue
-                if col in CHECK_COLS:
-                    it = self._table.item(row, col) or QTableWidgetItem()
-                    it.setData(Qt.UserRole, src.data(Qt.UserRole))
-                    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
-                    self._table.setItem(row, col, it)
-                elif col == COL_TRUCK:
-                    raw = src.text().strip()
-                    self._table.setItem(row, col, QTableWidgetItem(raw.upper() if raw else ""))
-                    if raw:
-                        truck_cells.append((row, raw))
-                else:
-                    self._table.setItem(row, col, QTableWidgetItem(_upper_text(col, src.text())))
-        for row in rows[1:]:
-            if row >= self._saved_count:
-                self._sync_row_date(row)
-        self._table.blockSignals(False)
+        try:
+            for src_row, src_col, dst_row, dst_col in targets:
+                truck_cells.extend(
+                    self._copy_cell_from_to(src_row, src_col, dst_row, dst_col)
+                )
+                touched.add(dst_row)
+            for row in touched:
+                if row >= self._saved_count:
+                    self._sync_row_date(row)
+        finally:
+            self._table.blockSignals(False)
+        for row in sorted(touched):
+            if row < self._saved_count and self._edit_mode:
+                if row in self._dirty_rows:
+                    # Re-apply the amber tint to freshly created items.
+                    self._dirty_rows.discard(row)
+                self._mark_dirty(row)
         self._renumber()
         self._finalize_truck_cells(truck_cells)
-        # Fill-down may copy Description into blank Item/Payee rows.
-        self._schedule_bulk_auto_fill_from_maps(rows[1:])
+        self._update_footer()
+        self._schedule_draft_autosave()
+        # Fill may copy Description into blank Item/Payee rows.
+        self._schedule_bulk_auto_fill_from_maps(sorted(touched))
+        self._table.viewport().update()
 
     def _copy_cell_from_to(
         self, src_row: int, src_col: int, dst_row: int, dst_col: int,
@@ -7626,8 +7715,6 @@ class DailyRegister(QWidget):
             self._table.setItem(
                 dst_row, dst_col, QTableWidgetItem(_upper_text(dst_col, text))
             )
-        if dst_row < self._saved_count and self._edit_mode:
-            self._dirty_rows.add(dst_row)
         return truck_cells
 
     def _apply_fill_drag(
@@ -7642,79 +7729,37 @@ class DailyRegister(QWidget):
         ec = max(c1, end_col)
         if er <= r1 and ec <= c1:
             return
-
-        snap: dict = {}
-        for row in range(r0, er + 1):
-            for col in range(c0, ec + 1):
-                if r0 <= row <= r1 and c0 <= col <= c1:
-                    continue
-                if not self._cell_editable(row, col) or col in READONLY_COLS:
-                    continue
-                snap[(row, col)] = self._serialize_cell(row, col)
-        if not snap:
-            return
-        self._push_undo_cells(snap)
-
         sel_h = r1 - r0 + 1
         sel_w = c1 - c0 + 1
-        truck_cells: list = []
-        self._table.blockSignals(True)
-        try:
-            for row in range(r0, er + 1):
-                for col in range(c0, ec + 1):
-                    if r0 <= row <= r1 and c0 <= col <= c1:
-                        continue
-                    if not self._cell_editable(row, col) or col in READONLY_COLS:
-                        continue
-                    src_row = r0 + (row - r0) % sel_h
-                    src_col = c0 + (col - c0) % sel_w
-                    truck_cells.extend(
-                        self._copy_cell_from_to(src_row, src_col, row, col)
-                    )
-                if row >= self._saved_count:
-                    self._sync_row_date(row)
-                elif row in self._dirty_rows:
-                    for col_i in range(self._table.columnCount()):
-                        it = self._table.item(row, col_i)
-                        if it is not None:
-                            it.setBackground(QBrush(DIRTY_BG))
-        finally:
-            self._table.blockSignals(False)
-
-        self._renumber()
-        self._finalize_truck_cells(truck_cells)
-        self._update_footer()
-        self._schedule_draft_autosave()
-        self._table.viewport().update()
+        pairs = [
+            (r0 + (row - r0) % sel_h, c0 + (col - c0) % sel_w, row, col)
+            for row in range(r0, er + 1)
+            for col in range(c0, ec + 1)
+            if not (r0 <= row <= r1 and c0 <= col <= c1)
+        ]
+        self._apply_cell_copies(pairs)
 
     def _fill_right(self) -> None:
-        """Ctrl+R: copy the leftmost column of the selection into all cols to its right."""
+        """Ctrl+R: copy the leftmost column of the selection into all cols to its right.
+
+        Saved rows take part only while Edit mode is on (same rule as typing)."""
         items = self._table.selectedItems()
         if not items:
             return
-        self._push_undo_cells(self._snapshot_selection())
         rows = sorted(set(it.row() for it in items))
         cols = sorted(set(it.column() for it in items))
         if len(cols) < 2:
             return
+        selected = {(it.row(), it.column()) for it in items}
         source_col = cols[0]
-        cell_map = {(it.row(), it.column()): it for it in items}
-        self._table.blockSignals(True)
-        for row in rows:
-            if row < self._saved_count:
-                continue
-            src = cell_map.get((row, source_col))
-            if src is None:
-                continue
-            for col in cols[1:]:
-                if col in READONLY_COLS or col in CHECK_COLS:
-                    continue
-                self._table.setItem(row, col, QTableWidgetItem(_upper_text(col, src.text())))
-        for row in rows:
-            if row >= self._saved_count:
-                self._sync_row_date(row)
-        self._table.blockSignals(False)
-        self._renumber()
+        pairs = [
+            (row, source_col, row, col)
+            for row in rows
+            if (row, source_col) in selected
+            for col in cols[1:]
+            if (row, col) in selected and col not in CHECK_COLS
+        ]
+        self._apply_cell_copies(pairs)
 
     def _go_to_last_cell(self) -> None:
         """Ctrl+End: jump to the last cell that contains data."""

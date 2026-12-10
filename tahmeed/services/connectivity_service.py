@@ -256,8 +256,8 @@ class ConnectivityMonitor(QObject):
                 checked_at=datetime.now(),
                 api_detail="busy",
             )
-        elif detail == "os_offline" or self._paused:
-            # OS says no network, or probes are paused so we cannot confirm.
+        elif detail == "os_offline":
+            # OS says no network.
             self._failures = _FAILURES_BEFORE_OFFLINE
             status = ConnectivityStatus(
                 api_ok=False,
@@ -268,9 +268,13 @@ class ConnectivityMonitor(QObject):
             # One call failing (already retried by the API client) can still be
             # a single dropped socket on a flaky route. Count it, then let an
             # immediate health probe confirm before showing the red banner.
+            # While paused (dialog / batch) no probe runs, so a second failed
+            # call is the confirmation instead; one lost socket during an
+            # import must not paint a red banner that then sticks.
             self._failures += 1
             if self._failures < _FAILURES_BEFORE_OFFLINE:
-                QTimer.singleShot(0, self._on_tick)
+                if not self._paused:
+                    QTimer.singleShot(0, self._on_tick)
                 return
             status = ConnectivityStatus(
                 api_ok=False,

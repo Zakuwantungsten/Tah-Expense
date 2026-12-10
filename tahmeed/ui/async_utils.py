@@ -11,6 +11,55 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
 
+# Pause before a task step that hit a nested Qt loop is tried again (seconds).
+_NESTED_STEP_RETRY_S = 0.02
+
+
+class _NestingSafeHandle(asyncio.Handle):
+    """A loop callback that will not step a Task inside another Task's step.
+
+    A modal ``exec()``, ``QMessageBox`` or ``processEvents`` called from inside
+    a coroutine runs a nested Qt loop while that Task is still current. qasync
+    keeps firing callbacks there, and Python 3.12+ refuses to step a second
+    Task (``RuntimeError: Cannot enter into task … while another task … is
+    being executed``). That wakeup is then lost: an in-flight HTTP read or
+    connect fails as ``ReadError`` and the app shows "Cannot reach the
+    Tahmeed API" while the network is fine.
+
+    Here the step waits on a short timer until the outer Task yields (the
+    dialog closes), then runs normally.
+    """
+
+    __slots__ = ()
+
+    def _run(self) -> None:
+        owner = getattr(self._callback, "__self__", None)
+        if isinstance(owner, asyncio.Task):
+            loop = self._loop
+            try:
+                current = asyncio.current_task(loop)
+            except RuntimeError:
+                current = None
+            if current is not None and current is not owner:
+                # Same handle object: a later cancel() still applies.
+                loop._add_callback(self, _NESTED_STEP_RETRY_S)
+                return
+        super()._run()
+
+
+def make_event_loop(app: Any) -> asyncio.AbstractEventLoop:
+    """qasync loop whose Task steps never collide inside nested Qt loops."""
+    import qasync
+
+    class NestingSafeQEventLoop(qasync.QEventLoop):
+        def _add_callback(self, handle, delay=0):  # noqa: D401 - qasync hook
+            if type(handle) is asyncio.Handle:
+                handle.__class__ = _NestingSafeHandle
+            return super()._add_callback(handle, delay)
+
+    return NestingSafeQEventLoop(app)
+
+
 def in_running_task() -> bool:
     try:
         return asyncio.current_task() is not None

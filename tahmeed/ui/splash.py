@@ -103,12 +103,20 @@ class SplashScreen(QWidget):
         self._dot_index = (self._dot_index + 1) % len(DOT_CYCLE)
         self.update()
 
-    def set_status(self, text: str) -> None:
+    def set_status(self, text: str, *, pump: bool = True) -> None:
+        """Change the status line.
+
+        ``pump=False`` when called from inside a running asyncio task (e.g.
+        sign-in): ``processEvents()`` there can resume other tasks while this
+        one is current, which Python 3.14 + qasync rejects. The event loop
+        repaints on its own at the next ``await``.
+        """
         self._status_base = strip_loader_ellipsis(text or "Loading")
         self.update()
-        QApplication.processEvents()
+        if pump:
+            QApplication.processEvents()
 
-    def show_centered(self) -> None:
+    def show_centered(self, *, pump: bool = True) -> None:
         screen = QApplication.primaryScreen()
         if screen is not None:
             geo = screen.availableGeometry()
@@ -120,7 +128,8 @@ class SplashScreen(QWidget):
         self._pulse_timer.start()
         self._dot_timer.start()
         self._fade_anim.start()
-        QApplication.processEvents()
+        if pump:
+            QApplication.processEvents()
 
     def finish(self, next_window: QWidget | None = None) -> None:
         self._pulse_timer.stop()

@@ -342,7 +342,12 @@ class _ExcelCellDelegate(QStyledItemDelegate):
                 if table is not None:
                     table.setFocus()  # reclaim focus before the timer fires
                     reg = getattr(table, "_grid_owner", None) or table.parent()
-                    if hasattr(reg, '_step'):
+                    if event.modifiers() & Qt.ControlModifier:
+                        # Excel Ctrl+Enter: the typed value goes into every
+                        # selected cell; the cursor stays put.
+                        if hasattr(reg, "_fill_selection_from_current"):
+                            QTimer.singleShot(0, reg._fill_selection_from_current)
+                    elif hasattr(reg, '_step'):
                         QTimer.singleShot(0, lambda: reg._step(+1, 0))
                 return True
         return super().eventFilter(obj, event)

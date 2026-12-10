@@ -217,7 +217,9 @@ def main() -> None:
         )
         return
 
-    loop = qasync.QEventLoop(app)
+    from tahmeed.ui.async_utils import make_event_loop
+
+    loop = make_event_loop(app)
     asyncio.set_event_loop(loop)
     loop.set_exception_handler(_log_async_exception)
 
@@ -270,8 +272,12 @@ def main() -> None:
         from tahmeed.ui.splash import SplashScreen
 
         login.hide()
-        loading = SplashScreen()
-        loading.show_centered()
+        # Reuse the splash LoginWindow opened when Sign In was pressed, so the
+        # whole wait (password check → dashboard) is one continuous screen.
+        loading = login.take_signin_splash()
+        if loading is None:
+            loading = SplashScreen()
+            loading.show_centered()
         role = (getattr(user, "role", "") or "").replace("_", " ").title() or "workspace"
         loading.set_status(f"Opening {role} dashboard…")
 
