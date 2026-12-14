@@ -661,6 +661,7 @@ async def test_refile_moves_files_to_another_month(tmp_path: Path) -> None:
         db, base, file_ids=ids[:2], destination=dest, file_date=date_cls(2026, 6, 3)
     )
     assert result["moved"] == 2
+    assert result["file_date"] == "2026-06-03"
     months = {
         m["month_key"]: m["file_count"]
         for m in await list_record_months(db, kind="custom", folder_id=folder["id"])

@@ -1455,6 +1455,9 @@ async def move_record_files(
         "moved": moved,
         "skipped": skipped,
         "requested": len(file_ids),
+        # Echoed so clients can tell the re-file was applied (older APIs
+        # silently ignored file_date and left files in their old month).
+        "file_date": file_date.isoformat() if file_date is not None else None,
         "destination": {
             "kind": destination.get("kind"),
             "ref_key": destination.get("ref_key"),

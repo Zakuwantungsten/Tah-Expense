@@ -1537,9 +1537,21 @@ class ReceiptRecordsPanel(QWidget):
 
     # ── Change filing month (fix a wrong "File as" date) ───────────────────
 
-    def _ask_filing_date(self, count: int, lines: list[str], current: QDate) -> QDate | None:
-        from PySide6.QtWidgets import QDialog, QDialogButtonBox
+    def _ask_filing_date(
+        self,
+        count: int,
+        lines: list[str],
+        current: QDate,
+        *,
+        from_months: list[str] | None = None,
+        suggested: QDate | None = None,
+    ) -> QDate | None:
+        """From → To month picker. Re-file stays disabled until the month differs."""
+        import calendar as _cal
 
+        from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QSpinBox
+
+        months_now = sorted({m for m in (from_months or []) if m})
         dlg = QDialog(self)
         dlg.setWindowTitle("Change filing month")
         dlg.setStyleSheet(f"QDialog{{background:{_CARD};}} QLabel{{color:{_TEXT};}}")
@@ -1550,29 +1562,70 @@ class ReceiptRecordsPanel(QWidget):
         head.setStyleSheet("font-size:14px; font-weight:600; font-family:'Segoe UI';")
         lay.addWidget(head)
         if lines:
-            info = QLabel("\n".join(f"• {line}" for line in lines))
+            info = QLabel("\n".join(f"• {line}" for line in lines[:8]))
             info.setStyleSheet(f"color:{_MUTED}; font-size:12px; font-family:'Segoe UI';")
+            info.setWordWrap(True)
             lay.addWidget(info)
+        if months_now:
+            shown = ", ".join(_month_folder_label(m) for m in months_now[:4])
+            if len(months_now) > 4:
+                shown += f" (+{len(months_now) - 4} more)"
+            now_lbl = QLabel(f"Filed now under:  <b>{shown}</b>")
+            lay.addWidget(now_lbl)
+        start = suggested if suggested is not None and suggested.isValid() else current
         row = QHBoxLayout()
-        row.addWidget(QLabel("New “File as” date:"))
-        picker = QDateEdit(current)
-        picker.setCalendarPopup(True)
-        picker.setDisplayFormat("yyyy-MM-dd")
-        style_calendar_popup(picker)
-        row.addWidget(picker, 1)
+        row.addWidget(QLabel("Move them to:"))
+        month_box = QComboBox()
+        for m in range(1, 13):
+            month_box.addItem(f"{m:02d} · {_cal.month_name[m]}", m)
+        month_box.setCurrentIndex(start.month() - 1)
+        year_box = QSpinBox()
+        year_box.setRange(2000, 2100)
+        year_box.setValue(start.year())
+        row.addWidget(month_box, 1)
+        row.addWidget(year_box)
         lay.addLayout(row)
-        hint = QLabel("They move to …/YYYY/MM of this date, in the same folder.")
-        hint.setStyleSheet(f"color:{_MUTED}; font-size:11px; font-family:'Segoe UI';")
+        hint = QLabel()
+        hint.setWordWrap(True)
         lay.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Re-file")
+        ok = buttons.button(QDialogButtonBox.Ok)
+        ok.setText("Re-file")
+
+        def _target_key() -> str:
+            return f"{year_box.value():04d}-{int(month_box.currentData()):02d}"
+
+        def _sync() -> None:
+            key = _target_key()
+            same = months_now == [key]
+            ok.setEnabled(not same)
+            if same:
+                hint.setText(
+                    f"They are already filed under {_month_folder_label(key)} — "
+                    "pick the month they belong to."
+                )
+                hint.setStyleSheet("color:#B45309; font-size:11px; font-family:'Segoe UI';")
+            else:
+                hint.setText(
+                    f"They move to …/{key[:4]}/{key[5:]} ({_month_folder_label(key)}), "
+                    "in the same folder."
+                )
+                hint.setStyleSheet(
+                    f"color:{_MUTED}; font-size:11px; font-family:'Segoe UI';"
+                )
+
+        month_box.currentIndexChanged.connect(lambda *_: _sync())
+        year_box.valueChanged.connect(lambda *_: _sync())
+        _sync()
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         lay.addWidget(buttons)
-        dlg.resize(420, dlg.sizeHint().height())
-        if dlg.exec() != QDialog.Accepted:
+        dlg.resize(440, dlg.sizeHint().height())
+        if dlg.exec() != QDialog.Accepted or not ok.isEnabled():
             return None
-        return picker.date()
+        year, month = year_box.value(), int(month_box.currentData())
+        day = min(max(1, current.day()), _cal.monthrange(year, month)[1])
+        return QDate(year, month, day)
 
     async def _refile_selected(self) -> None:
         picked = self._selected_content_rows()
@@ -1644,7 +1697,16 @@ class ReceiptRecordsPanel(QWidget):
         current = QDate.fromString(first[:10], "yyyy-MM-dd")
         if not current.isValid():
             current = self._file_as.date()
-        new_date = self._ask_filing_date(len(files), lines, current)
+        from_months = sorted({_file_month_key(f) or "unknown" for f in files})
+        file_as = self._file_as.date()
+        suggested = (
+            file_as
+            if file_as.isValid() and file_as.toString("yyyy-MM") not in from_months
+            else current
+        )
+        new_date = self._ask_filing_date(
+            len(files), lines, current, from_months=from_months, suggested=suggested
+        )
         if new_date is None:
             return
         iso = new_date.toString("yyyy-MM-dd")
@@ -1677,6 +1739,7 @@ class ReceiptRecordsPanel(QWidget):
             )
             groups.setdefault(key, []).append(f)
         moved: list[dict[str, Any]] = []
+        skipped = 0
         error: Exception | None = None
         where = f"{self._current_folder_name()} › {iso[:4]} › {iso[5:7]}"
         with UploadBusy(self, f"{verb}…", title="Change filing month") as busy:
@@ -1690,14 +1753,24 @@ class ReceiptRecordsPanel(QWidget):
                 for (kind, folder_id, ref_key), group in groups.items():
                     for start in range(0, len(group), _TRASH_BATCH):
                         batch = group[start : start + _TRASH_BATCH]
-                        await move_record_files(
+                        res = await move_record_files(
                             [str(f.get("id")) for f in batch],
                             kind=kind,
                             ref_key="" if folder_id else ref_key,
                             folder_id=folder_id,
                             file_date=iso,
                         )
-                        moved.extend(batch)
+                        if str((res or {}).get("file_date") or "")[:10] != iso:
+                            # Older API: it ignores the new month and leaves the
+                            # files where they were — never report that as done.
+                            raise RuntimeError(
+                                "The server did not apply the new month — the "
+                                "Tahmeed API needs updating before files can be "
+                                "re-filed. Nothing was changed."
+                            )
+                        n_ok = int((res or {}).get("moved") or 0)
+                        skipped += len(batch) - n_ok
+                        moved.extend(batch[:n_ok])
                         progress.add_bytes(
                             sum(int(f.get("size") or 0) for f in batch),
                             current=str(batch[-1].get("original_filename") or ""),
@@ -1713,6 +1786,13 @@ class ReceiptRecordsPanel(QWidget):
                 self,
                 "Change filing month",
                 f"Re-filed {len(moved)} of {len(files)} file(s), then stopped:\n{error}",
+            )
+        elif skipped:
+            QMessageBox.warning(
+                self,
+                "Change filing month",
+                f"Re-filed {len(moved)} of {len(files)} file(s). The server skipped "
+                f"{skipped} (in Trash, or its stored copy could not be found).",
             )
         return moved
 
@@ -1954,7 +2034,7 @@ class ReceiptRecordsPanel(QWidget):
             for start in range(0, len(files), _TRASH_BATCH):
                 batch = files[start : start + _TRASH_BATCH]
                 try:
-                    await move_record_files(
+                    res = await move_record_files(
                         [str(f.get("id")) for f in batch],
                         kind="custom",
                         folder_id=target,
@@ -1962,7 +2042,13 @@ class ReceiptRecordsPanel(QWidget):
                 except Exception as exc:
                     errors.append(str(exc))
                     break
-                moved_files.extend(batch)
+                n_ok = int((res or {}).get("moved") or 0)
+                if n_ok < len(batch):
+                    errors.append(
+                        f"The server skipped {len(batch) - n_ok} file(s) (in Trash, "
+                        "or its stored copy could not be found)."
+                    )
+                moved_files.extend(batch[:n_ok])
                 progress.add_bytes(
                     sum(int(f.get("size") or 0) for f in batch),
                     current=str(batch[-1].get("original_filename") or ""),

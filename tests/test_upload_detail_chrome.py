@@ -132,6 +132,13 @@ def test_congo_shell_ribbon_delete_targets_open_upload(qapp, monkeypatch) -> Non
         "_reset_and_load",
         lambda self: None,
     )
+    # The widget's own delete handler asks "Move to Trash?" (a real modal
+    # QMessageBox.question). Decline it so the test never blocks or deletes.
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "tahmeed.ui.accountant.feed_upload_actions.confirm_move_upload_to_trash",
+        lambda _parent, *, filename, count: asked.append(filename) or False,
+    )
 
     seen: list[dict] = []
 
@@ -144,5 +151,6 @@ def test_congo_shell_ribbon_delete_targets_open_upload(qapp, monkeypatch) -> Non
     w._on_ribbon_delete()
     assert len(seen) == 1
     assert seen[0]["_id"] == "u1"
+    assert len(asked) == 1  # user was asked before anything moved to Trash
     w.close()
     shell.close()
