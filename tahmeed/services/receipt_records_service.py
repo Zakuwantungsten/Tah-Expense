@@ -57,11 +57,14 @@ async def list_record_files(
     date_to: str = "",
     limit: int = 200,
     offset: int = 0,
+    include_subfolders: bool = False,
 ) -> list[dict[str, Any]]:
     params: dict[str, Any] = {
         "limit": max(1, min(int(limit), 2000)),
         "offset": max(0, int(offset or 0)),
     }
+    if include_subfolders:
+        params["include_subfolders"] = "true"
     if kind:
         params["kind"] = kind
     if ref_key:
@@ -76,6 +79,44 @@ async def list_record_files(
         params["date_to"] = date_to
     payload = await api_client.request(
         "GET", "v1/receipts/records/files", params=params
+    )
+    return list((payload or {}).get("items") or [])
+
+
+async def list_all_record_files(
+    *, page_size: int = 2000, max_rows: int = 50_000, **filters: Any
+) -> list[dict[str, Any]]:
+    """Every file matching ``filters``: follows offset pages past the 2000 cap."""
+    out: list[dict[str, Any]] = []
+    offset = 0
+    while len(out) < max_rows:
+        page = await list_record_files(limit=page_size, offset=offset, **filters)
+        out.extend(page)
+        if len(page) < page_size:
+            break
+        offset += page_size
+    return out
+
+
+async def list_record_months(
+    *,
+    kind: str = "",
+    ref_key: str = "",
+    folder_id: str = "",
+    include_subfolders: bool = False,
+) -> list[dict[str, Any]]:
+    """Filing months (``month_key``, ``year``, ``file_count``, ``total_size``)."""
+    params: dict[str, Any] = {}
+    if kind:
+        params["kind"] = kind
+    if ref_key:
+        params["ref_key"] = ref_key
+    if folder_id:
+        params["folder_id"] = folder_id
+    if include_subfolders:
+        params["include_subfolders"] = "true"
+    payload = await api_client.request(
+        "GET", "v1/receipts/records/months", params=params
     )
     return list((payload or {}).get("items") or [])
 
@@ -128,6 +169,8 @@ UPLOAD_CONCURRENCY = 6
 # inside Cloudflare's ~100 s response window.
 FINALIZE_MAX_FILES = 25
 FINALIZE_MAX_BYTES = 256 * 1024 * 1024
+# Groups saved in parallel (3 uvicorn workers serve them side by side).
+FINALIZE_CONCURRENCY = 3
 
 
 def _finalize_groups(upload_ids: list[str], sizes: list[int]) -> list[list[str]]:
@@ -245,36 +288,56 @@ async def upload_record_files(
     note_file: dict[str, Any] | None = None
     committed = False
     progress.set_phase("finishing")
+    import asyncio
+
+    finalize_gate = asyncio.Semaphore(FINALIZE_CONCURRENCY)
+
+    async def _finalize(group: list[str], *, last: bool) -> None:
+        nonlocal destination, filed, note_file
+        async with finalize_gate:
+            if _cancelled():
+                raise InterruptedError("Upload cancelled")
+            result = await api_client.request(
+                "POST",
+                "v1/receipts/records/upload",
+                data={
+                    "kind": kind,
+                    "ref_key": ref_key or "",
+                    "folder_id": folder_id or "",
+                    # Note only with the last group: a mid-batch failure never
+                    # leaves a note without its companions.
+                    "note": note_clean if last else "",
+                    "file_date": filed,
+                    "upload_ids": staged_form(group),
+                },
+                timeout=httpx.Timeout(600.0, connect=10.0),
+            )
+        destination = dict(result.get("destination") or destination)
+        filed = str(result.get("file_date") or filed)
+        if result.get("note_file"):
+            note_file = dict(result["note_file"])
+        for meta in result.get("files") or []:
+            saved_files.append(meta)
+            fid = str(meta.get("id") or "").strip()
+            if fid:
+                saved_ids.append(fid)
+
     try:
         async with progress_heartbeat(progress):
-            for index, group in enumerate(groups):
-                if _cancelled():
-                    raise InterruptedError("Upload cancelled")
-                last = index == len(groups) - 1
-                result = await api_client.request(
-                    "POST",
-                    "v1/receipts/records/upload",
-                    data={
-                        "kind": kind,
-                        "ref_key": ref_key or "",
-                        "folder_id": folder_id or "",
-                        # Note only with the last group: a mid-batch failure never
-                        # leaves a note without its companions.
-                        "note": note_clean if last else "",
-                        "file_date": filed,
-                        "upload_ids": staged_form(group),
-                    },
-                    timeout=httpx.Timeout(600.0, connect=10.0),
+            # Server-side saving is per-file disk + DB work: run a few groups
+            # at once, then the note-carrying last group once they all landed.
+            head, tail = groups[:-1], groups[-1]
+            if head:
+                results = await asyncio.gather(
+                    *(_finalize(g, last=False) for g in head),
+                    return_exceptions=True,
                 )
-                destination = dict(result.get("destination") or destination)
-                filed = str(result.get("file_date") or filed)
-                if result.get("note_file"):
-                    note_file = dict(result["note_file"])
-                for meta in result.get("files") or []:
-                    saved_files.append(meta)
-                    fid = str(meta.get("id") or "").strip()
-                    if fid:
-                        saved_ids.append(fid)
+                failure = next(
+                    (r for r in results if isinstance(r, BaseException)), None
+                )
+                if failure is not None:
+                    raise failure
+            await _finalize(tail, last=True)
         committed = True
     finally:
         if not committed:

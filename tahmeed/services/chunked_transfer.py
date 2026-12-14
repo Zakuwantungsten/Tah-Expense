@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -33,8 +34,16 @@ import httpx
 
 from tahmeed.services.api_client import ApiConnectionError, ApiError, api_client
 
-# Parallel connections shared by every chunk of every file in one batch.
-UPLOAD_CONNECTIONS = 6
+# Parallel connections shared by every chunk / bundle of every file in a batch.
+UPLOAD_CONNECTIONS = 8
+# Small files travel together: one request carries up to BUNDLE_TARGET bytes
+# (or BUNDLE_MAX_FILES files). Each request through Cloudflare + auth costs a
+# few hundred ms however small its body, so 200 covernotes sent one-by-one
+# (session + chunk = 400 requests) were latency-bound at ~2 MB/s.
+BUNDLE_FILE_MAX = 2 * 1024 * 1024
+BUNDLE_TARGET = 6 * 1024 * 1024
+BUNDLE_MAX_FILES = 64
+_BUNDLE_MAGIC = b"TBND1\n"
 DOWNLOAD_CONNECTIONS = 6
 DOWNLOAD_SEGMENT = 4 * 1024 * 1024
 # Progress granularity while a chunk is on the wire.
@@ -312,6 +321,41 @@ def _retryable(exc: BaseException) -> bool:
     return False
 
 
+def _route_missing(exc: ApiError) -> bool:
+    """404/405 from a server that predates this route (not a missing file)."""
+    return exc.status_code in (404, 405) and exc.code in (
+        "http_error",
+        "not_found",
+        "method_not_allowed",
+    )
+
+
+def _read_all(paths: list[str]) -> list[bytes]:
+    return [Path(p).read_bytes() for p in paths]
+
+
+def plan_bundles(sizes: list[int]) -> tuple[list[list[int]], list[int]]:
+    """Split file indexes into small-file bundles and big (chunked) files."""
+    bundles: list[list[int]] = []
+    big: list[int] = []
+    current: list[int] = []
+    current_bytes = 0
+    for index, size in enumerate(sizes):
+        if size > BUNDLE_FILE_MAX:
+            big.append(index)
+            continue
+        if current and (
+            len(current) >= BUNDLE_MAX_FILES or current_bytes + size > BUNDLE_TARGET
+        ):
+            bundles.append(current)
+            current, current_bytes = [], 0
+        current.append(index)
+        current_bytes += size
+    if current:
+        bundles.append(current)
+    return bundles, big
+
+
 def _read_range(path: str, offset: int, length: int) -> bytes:
     with open(path, "rb") as handle:
         handle.seek(offset)
@@ -331,11 +375,15 @@ class _CountingBody:
         progress: TransferProgress | None,
         name: str,
         should_cancel: Callable[[], bool] | None,
+        *,
+        skip: int = 0,
     ) -> None:
         self._data = data
         self._progress = progress
         self._name = name
         self._should_cancel = should_cancel
+        # Leading framing bytes (bundle header) that are not file payload.
+        self._skip = max(0, int(skip))
         self.counted = 0
         self.awaiting = False
 
@@ -353,9 +401,12 @@ class _CountingBody:
                 raise InterruptedError("Upload cancelled")
             piece = bytes(view[start : start + _SLICE])
             yield piece
-            self.counted += len(piece)
+            add = max(0, start + len(piece) - max(start, self._skip))
+            if not add:
+                continue
+            self.counted += add
             if self._progress is not None:
-                self._progress.add_bytes(len(piece), current=self._name)
+                self._progress.add_bytes(add, current=self._name)
         if self._progress is not None and not self.awaiting:
             self.awaiting = True
             self._progress.part_sent()
@@ -386,6 +437,8 @@ class ChunkedUploader:
         self._should_cancel = should_cancel
         self._sem = asyncio.Semaphore(max(1, int(connections)))
         self.supported: bool | None = None
+        # False once the server answers 404 to the bundle route (older API).
+        self.bundles_supported: bool | None = None
         self.staged: list[str] = []
 
     def _check(self) -> None:
@@ -402,17 +455,16 @@ class ChunkedUploader:
         size = file_path.stat().st_size
         self._check()
         try:
-            session = await api_client.request(
-                "POST",
-                "v1/receipts/uploads",
-                json={"filename": file_path.name, "size": size},
-            )
+            # Opening a session uses a connection slot too, so a 200-file
+            # batch never bursts 200 session requests at the server at once.
+            async with self._sem:
+                session = await api_client.request(
+                    "POST",
+                    "v1/receipts/uploads",
+                    json={"filename": file_path.name, "size": size},
+                )
         except ApiError as exc:
-            if exc.status_code in (404, 405) and exc.code in (
-                "http_error",
-                "not_found",
-                "method_not_allowed",
-            ):
+            if _route_missing(exc):
                 self.supported = False
                 return None
             raise
@@ -450,6 +502,68 @@ class ChunkedUploader:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         return upload_id
+
+    async def stage_bundle(self, paths: list[str]) -> list[str] | None:
+        """Stage several small files in ONE request; ids in *paths* order.
+
+        ``None`` means the server has no bundle route (use ``stage`` per file).
+        """
+        if self.bundles_supported is False or not paths:
+            return None
+        async with self._sem:
+            self._check()
+            datas = await asyncio.to_thread(_read_all, paths)
+            names = [Path(p).name for p in paths]
+            manifest = json.dumps(
+                {"files": [{"name": n, "size": len(d)} for n, d in zip(names, datas)]}
+            ).encode("utf-8")
+            header = _BUNDLE_MAGIC + len(manifest).to_bytes(4, "big") + manifest
+            payload = header + b"".join(datas)
+            del datas
+            label = names[0] if len(names) == 1 else f"{names[0]} (+{len(names) - 1} more)"
+            delay = 1.0
+            for attempt in range(1, _MAX_ATTEMPTS + 1):
+                body = _CountingBody(
+                    payload, self._progress, label, self._should_cancel, skip=len(header)
+                )
+                try:
+                    result = await self._cancellable(
+                        api_client.request(
+                            "POST",
+                            "v1/receipts/uploads/bundle",
+                            content=body,
+                            headers={
+                                "Content-Type": "application/octet-stream",
+                                "Content-Length": str(len(payload)),
+                            },
+                            timeout=_CHUNK_TIMEOUT,
+                        )
+                    )
+                    body.settle()
+                    break
+                except BaseException as exc:
+                    body.settle()
+                    body.take_back()
+                    if isinstance(exc, ApiError) and _route_missing(exc):
+                        self.bundles_supported = False
+                        return None
+                    if attempt >= _MAX_ATTEMPTS or not _retryable(exc):
+                        raise
+                self._check()
+                await _sleep(delay)
+                delay = min(delay * 2, 15.0)
+        ids = [str(row["upload_id"]) for row in (result or {}).get("items") or []]
+        if len(ids) != len(paths):
+            self.staged.extend(ids)
+            raise ApiError(502, "bad_bundle_reply", "Server staged the wrong number of files")
+        self.bundles_supported = True
+        self.supported = True
+        self.staged.extend(ids)
+        if self._progress is not None:
+            for name in names:
+                self._progress.file_finished(name)
+        self._check()
+        return ids
 
     async def _send_chunk(
         self, upload_id: str, path: str, name: str, index: int, offset: int, length: int
@@ -525,32 +639,58 @@ async def stage_files(
 ) -> tuple[list[str] | None, ChunkedUploader]:
     """Stage every path concurrently. ``(None, …)`` = server lacks chunked API.
 
-    On failure / cancel the staged sessions are deleted before re-raising.
+    Small files go up in bundles (many per request); big files in parallel
+    chunks. All share one connection pool so the line stays full. Returned
+    ids follow *paths* order. On failure / cancel the staged sessions are
+    deleted before re-raising.
     """
     uploader = ChunkedUploader(
         progress=progress, should_cancel=should_cancel, connections=connections
     )
     if not paths:
         return [], uploader
-    # Probe with the first file so an old server is detected before we fan out.
+    sizes = [Path(p).stat().st_size for p in paths]
+    bundles, big = plan_bundles(sizes)
+    ids: list[str | None] = [None] * len(paths)
+
+    async def _bundle(group: list[int]) -> bool:
+        got = await uploader.stage_bundle([paths[i] for i in group])
+        if got is None:
+            return False
+        for i, uid in zip(group, got):
+            ids[i] = uid
+        return True
+
+    async def _one(i: int) -> None:
+        uid = await uploader.stage(paths[i])
+        if uid is None:  # cannot happen once supported is True
+            raise RuntimeError("Chunked upload became unavailable")
+        ids[i] = uid
+        if progress is not None:
+            progress.file_finished(Path(paths[i]).name)
+
     try:
         async with progress_heartbeat(progress):
-            first = await uploader.stage(paths[0])
-            if first is None:
-                return None, uploader
-            if progress is not None:
-                progress.file_finished(Path(paths[0]).name)
-
-            async def _one(p: str) -> str:
-                uid = await uploader.stage(p)
-                if uid is None:  # cannot happen once supported is True
-                    raise RuntimeError("Chunked upload became unavailable")
+            if bundles and not await _bundle(bundles[0]):
+                # Older server: no bundle route, every file on its own.
+                big = list(range(len(paths)))
+                bundles = []
+            else:
+                bundles = bundles[1:]
+            if big:
+                # Probe with one file so a pre-chunking server is detected
+                # before we fan out (caller then falls back to multipart).
+                first = await uploader.stage(paths[big[0]])
+                if first is None:
+                    return None, uploader
+                ids[big[0]] = first
                 if progress is not None:
-                    progress.file_finished(Path(p).name)
-                return uid
-
-            rest = await asyncio.gather(*(_one(p) for p in paths[1:]))
-            return [first, *rest], uploader
+                    progress.file_finished(Path(paths[big[0]]).name)
+                big = big[1:]
+            await asyncio.gather(
+                *(_bundle(g) for g in bundles), *(_one(i) for i in big)
+            )
+        return [str(uid) for uid in ids], uploader
     except BaseException:
         await uploader.discard_all()
         raise

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import qtawesome as qta
-from PySide6.QtCore import QDate, QSize, Qt
+from PySide6.QtCore import QDate, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -42,7 +42,8 @@ from tahmeed.services.receipt_records_service import (
     delete_custom_folder,
     export_records_zip_fast,
     list_destinations,
-    list_record_files,
+    list_all_record_files,
+    list_record_months,
     move_record_files,
     records_zip_stem,
     rename_custom_folder,
@@ -292,6 +293,48 @@ def _month_key_from_label(label: str) -> str | None:
         return None
 
 
+def _month_short_label(month_key: str) -> str:
+    """Explorer folder name for a month: ``2026-09`` → ``09`` (Storage style)."""
+    key = (month_key or "").strip()
+    if key == "unknown":
+        return "Unknown month"
+    if len(key) >= 7 and key[4] == "-":
+        return key[5:7]
+    return key
+
+
+def _year_label(year_key: str) -> str:
+    return "Unknown" if (year_key or "") == "unknown" else str(year_key or "")
+
+
+def _year_key_from_label(label: str) -> str | None:
+    text = (label or "").strip()
+    if text.casefold() == "unknown":
+        return "unknown"
+    if len(text) == 4 and text.isdigit():
+        return text
+    return None
+
+
+def _month_key_in_year(year_key: str, label: str) -> str | None:
+    """Address segment under a year (``09`` / ``September 2026``) → ``YYYY-MM``."""
+    text = (label or "").strip()
+    if not text:
+        return None
+    if text.casefold() == "unknown month":
+        return "unknown"
+    if text.isdigit() and 1 <= int(text) <= 12 and len(year_key or "") == 4:
+        return f"{year_key}-{int(text):02d}"
+    return _month_key_from_label(text)
+
+
+def _year_date_bounds(year_key: str) -> tuple[str, str] | None:
+    key = (year_key or "").strip()
+    if len(key) != 4 or not key.isdigit():
+        return None
+    return f"{key}-01-01", f"{key}-12-31"
+
+
 def _month_date_bounds(month_key: str) -> tuple[str, str] | None:
     """Inclusive YYYY-MM-DD range for a filing month key."""
     import calendar
@@ -328,9 +371,12 @@ class ReceiptRecordsPanel(QWidget):
             "separate": [],
         }
         self._selected: dict[str, Any] | None = None  # concrete destination
+        # Explorer location inside a destination: Folder > YYYY > MM
+        self._year_key: str | None = None  # "YYYY" (or "unknown") when in a year
         self._month_key: str | None = None  # "YYYY-MM" when drilled into a filing month
-        # Set while restoring address history so _on_dest_changed keeps the month.
-        self._pending_history_month: str | None = None
+        # Set while restoring address history so _on_dest_changed keeps year/month.
+        self._pending_history_loc: tuple[str | None, str | None] | None = None
+        self._load_seq = 0  # drops stale responses when the user clicks fast
         self._files: list[dict[str, Any]] = []
         self._content_rows: list[dict[str, Any]] = []  # folders + files for Explorer pane
         self._loading = False
@@ -357,10 +403,15 @@ class ReceiptRecordsPanel(QWidget):
         self._chrome.refresh_clicked.connect(
             lambda: schedule_coro(self.refresh())
         )
-        self._chrome.search_submitted.connect(
-            lambda _q: schedule_coro(self._load_files())
-        )
+        self._chrome.search_submitted.connect(self._run_search_now)
         self._search = self._chrome.search
+        # Explorer-style live search: results update as you type (debounced),
+        # scoped to the current folder + its subfolders (+ year/month if open).
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(400)
+        self._search_timer.timeout.connect(lambda: schedule_coro(self._load_files()))
+        self._search.textChanged.connect(self._on_search_text_changed)
 
         self._cmd = self._chrome.ribbon
         self._cmd.add_button(
@@ -425,30 +476,8 @@ class ReceiptRecordsPanel(QWidget):
         style_calendar_popup(self._file_as)
         sync_calendar_page_to_date(self._file_as)
         self._cmd.add_widget(self._file_as)
-        self._cmd.add_label("From")
-        self._date_from = QDateEdit()
-        self._date_from.setCalendarPopup(True)
-        self._date_from.setDisplayFormat("yyyy-MM-dd")
-        self._date_from.setDate(QDate.currentDate().addYears(-1))
-        self._date_from.setFixedHeight(26)
-        self._date_from.setStyleSheet(_RIBBON_DATE)
-        style_calendar_popup(self._date_from)
-        self._date_from.dateChanged.connect(
-            lambda *_: schedule_coro(self._load_files())
-        )
-        self._cmd.add_widget(self._date_from)
-        self._cmd.add_label("To")
-        self._date_to = QDateEdit()
-        self._date_to.setCalendarPopup(True)
-        self._date_to.setDisplayFormat("yyyy-MM-dd")
-        self._date_to.setDate(QDate.currentDate())
-        self._date_to.setFixedHeight(26)
-        self._date_to.setStyleSheet(_RIBBON_DATE)
-        style_calendar_popup(self._date_to)
-        self._date_to.dateChanged.connect(
-            lambda *_: schedule_coro(self._load_files())
-        )
-        self._cmd.add_widget(self._date_to)
+        # No From/To range: browse by Year → Month folders (like Receipt
+        # storage). A range silently hid older years and capped the month list.
         self._cmd.add_stretch()
         self._upload_btn = self._cmd.buttons["upload"]
         self._up_btn = self._chrome.btn_up
@@ -535,13 +564,6 @@ class ReceiptRecordsPanel(QWidget):
         self._dest_tree.itemExpanded.connect(self._on_kind_expanded)
         self._dest_tree.itemCollapsed.connect(self._on_kind_collapsed)
         lay.addWidget(self._dest_tree, 1)
-
-        hint = QLabel("Expand Custom / Items / Suppliers / Separate — like Windows Explorer.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(
-            f"color:{_MUTED}; font-size:11px; font-family:\"Segoe UI\"; background:transparent;"
-        )
-        lay.addWidget(hint)
         self._sync_custom_actions()
         return rail
 
@@ -820,10 +842,13 @@ class ReceiptRecordsPanel(QWidget):
         current: QTreeWidgetItem | None,
         _previous: QTreeWidgetItem | None,
     ) -> None:
-        # History restore may ask us to keep a filing-month drill-in.
-        pending_month = self._pending_history_month
-        self._pending_history_month = None
-        self._month_key = pending_month
+        # History restore may ask us to keep a year / filing-month drill-in.
+        pending = self._pending_history_loc
+        self._pending_history_loc = None
+        self._year_key, self._month_key = pending if pending else (None, None)
+        if pending is None:
+            # Explorer clears the search box when you move to another folder.
+            self._clear_search_silently()
         if current is None:
             self._selected = None
         else:
@@ -861,20 +886,52 @@ class ReceiptRecordsPanel(QWidget):
             )
             if name:
                 parts.append(str(name))
-            if self._month_key:
-                parts.append(_month_folder_label(self._month_key))
+            if self._year_key:
+                parts.append(_year_label(self._year_key))
+                if self._month_key:
+                    parts.append(_month_short_label(self._month_key))
         else:
             parts.append("All")
         return " > ".join(parts)
+
+    def _location_name(self) -> str:
+        """Name of the folder the user is "in" (for the search placeholder)."""
+        if self._month_key:
+            return _month_short_label(self._month_key)
+        if self._year_key:
+            return _year_label(self._year_key)
+        if self._selected:
+            return self._current_folder_name()
+        return next((lab for k, lab, _ in _KINDS if k == self._kind), "Records")
 
     def _sync_records_address(self, *, push_history: bool = True) -> None:
         if not hasattr(self, "_chrome"):
             return
         self._chrome.set_address(self._records_address(), push_history=push_history)
-        self._chrome.set_search_placeholder(
-            f"Search {next((lab for k, lab, _ in _KINDS if k == self._kind), 'Records')}"
-        )
+        self._chrome.set_search_placeholder(f"Search {self._location_name()}")
         self._sync_up_enabled()
+
+    # ── Search (Explorer-style, scoped to current location + subfolders) ──
+
+    def _on_search_text_changed(self, text: str) -> None:
+        if not text.strip():
+            # Cleared (✕ or backspace): go straight back to the folder view.
+            self._search_timer.stop()
+            schedule_coro(self._load_files())
+            return
+        self._search_timer.start()
+
+    def _run_search_now(self, _q: str = "") -> None:
+        self._search_timer.stop()
+        schedule_coro(self._load_files())
+
+    def _clear_search_silently(self) -> None:
+        if not hasattr(self, "_search") or not self._search.text():
+            return
+        self._search_timer.stop()
+        self._search.blockSignals(True)
+        self._search.clear()
+        self._search.blockSignals(False)
 
     def _update_dest_hint(self) -> None:
         if hasattr(self, "_dest_hint") and self._dest_hint.isVisible():
@@ -893,7 +950,7 @@ class ReceiptRecordsPanel(QWidget):
 
     def _sync_up_enabled(self) -> None:
         can_up = False
-        if self._month_key:
+        if self._month_key or self._year_key:
             can_up = True
         elif self._kind == "custom" and self._selected:
             if self._selected.get("parent_id") or self._selected.get("id"):
@@ -955,10 +1012,23 @@ class ReceiptRecordsPanel(QWidget):
                     kind_key = key
                     break
 
+        # Paperwork > Records > Custom > Covernotes > 2026 > 09
         folder_name = parts[3] if len(parts) >= 4 else "All"
-        month_label = parts[4] if len(parts) >= 5 else ""
-        target_month = _month_key_from_label(month_label) if month_label else None
+        year_label = parts[4] if len(parts) >= 5 else ""
+        month_label = parts[5] if len(parts) >= 6 else ""
+        target_year = _year_key_from_label(year_label) if year_label else None
+        target_month: str | None = None
+        if target_year and month_label:
+            target_month = _month_key_in_year(target_year, month_label)
+        elif year_label and not target_year:
+            # Older "… > September 2026" history entries
+            target_month = _month_key_from_label(year_label)
+            if target_month:
+                target_year = (
+                    "unknown" if target_month == "unknown" else target_month[:4]
+                )
         want_all = folder_name.casefold() == "all" or not folder_name.strip()
+        target_loc = (target_year, target_month)
 
         same_kind = kind_key == self._kind
         same_folder = same_kind and (
@@ -981,41 +1051,41 @@ class ReceiptRecordsPanel(QWidget):
 
             if same_folder:
                 # Tree selection unchanged — currentItemChanged will not fire.
-                self._month_key = target_month
+                self._year_key, self._month_key = target_loc
                 self._sync_records_address(push_history=False)
                 self._sync_up_enabled()
                 schedule_coro(self._load_files())
                 return
 
-            # Stash month so _on_dest_changed does not wipe it before load.
-            self._pending_history_month = target_month if not want_all else None
+            # Stash year/month so _on_dest_changed does not wipe them before load.
+            self._pending_history_loc = target_loc if not want_all else None
 
             if want_all:
                 if root is not None:
                     self._dest_tree.setCurrentItem(root)
                 else:
-                    self._pending_history_month = None
+                    self._pending_history_loc = None
                     self._selected = None
-                    self._month_key = None
+                    self._year_key = self._month_key = None
                     schedule_coro(self._load_files())
             else:
                 hit = self._find_dest_by_name(kind_key, folder_name)
                 if hit:
                     self._reselect(hit)
                 elif root is not None:
-                    self._pending_history_month = None
+                    self._pending_history_loc = None
                     self._dest_tree.setCurrentItem(root)
                 else:
-                    self._pending_history_month = None
+                    self._pending_history_loc = None
                     self._selected = None
-                    self._month_key = None
+                    self._year_key = self._month_key = None
                     schedule_coro(self._load_files())
 
             self._sync_records_address(push_history=False)
             self._sync_up_enabled()
         finally:
             chrome._suppress_hist = False
-            self._pending_history_month = None
+            self._pending_history_loc = None
 
     def _child_folders(self) -> list[dict[str, Any]]:
         """Folders shown inside the current Explorer location."""
@@ -1153,11 +1223,14 @@ class ReceiptRecordsPanel(QWidget):
         trash_act = menu.addAction("Move to Trash")
         trash_act.setIcon(qta.icon("mdi.delete-outline", color=_TEXT))
         folder_rows = [r for r in rows if r.get("_row_kind") == "folder"]
+        year_rows = [r for r in rows if r.get("_row_kind") == "year"]
         month_rows = [r for r in rows if r.get("_row_kind") == "month"]
         file_rows = [r for r in rows if r.get("_row_kind") == "file"]
         open_act.setEnabled(bool(rows))
-        view_act.setEnabled(bool(file_rows or month_rows or folder_rows))
-        zip_act.setEnabled(bool(folder_rows or month_rows or file_rows or self._selected))
+        view_act.setEnabled(bool(file_rows or year_rows or month_rows or folder_rows))
+        zip_act.setEnabled(
+            bool(folder_rows or year_rows or month_rows or file_rows or self._selected)
+        )
         cut_act.setEnabled(bool(file_rows))
         copy_act.setEnabled(bool(file_rows))
         paste_act.setEnabled(bool(self._clip and self._clip.get("files")))
@@ -1166,6 +1239,8 @@ class ReceiptRecordsPanel(QWidget):
         if chosen == open_act:
             if folder_rows:
                 self._open_folder(folder_rows[0].get("folder") or {})
+            elif year_rows:
+                self._open_year(str(year_rows[0].get("year_key") or ""))
             elif month_rows:
                 self._open_month(str(month_rows[0].get("month_key") or ""))
             elif file_rows:
@@ -1176,6 +1251,7 @@ class ReceiptRecordsPanel(QWidget):
             schedule_coro(
                 self._download_pack_from_rows(
                     folder_rows=folder_rows,
+                    year_rows=year_rows,
                     month_rows=month_rows,
                 )
             )
@@ -1214,7 +1290,7 @@ class ReceiptRecordsPanel(QWidget):
         ids = [
             str(r.get("id") or "").strip()
             for r in self._selected_content_rows()
-            if r.get("_row_kind") not in {"folder", "month"} and r.get("id")
+            if r.get("_row_kind") not in {"folder", "year", "month"} and r.get("id")
         ]
         if not ids:
             QMessageBox.information(
@@ -1308,14 +1384,36 @@ class ReceiptRecordsPanel(QWidget):
             self._dest_tree.scrollToItem(item)
             return
 
+    def _scope_filters(self) -> dict[str, Any]:
+        """kind + folder_id / ref_key for the current destination."""
+        kwargs: dict[str, Any] = {"kind": self._kind}
+        if self._selected:
+            if self._kind == "custom" and self._selected.get("id"):
+                kwargs["folder_id"] = str(self._selected["id"])
+            else:
+                kwargs["ref_key"] = str(self._selected.get("ref_key") or "")
+        return kwargs
+
+    def _location_bounds(self) -> tuple[str, str] | None:
+        """Date bounds of the open month, else the open year, else None."""
+        if self._month_key and self._month_key != "unknown":
+            return _month_date_bounds(self._month_key)
+        if self._year_key and self._year_key != "unknown":
+            return _year_date_bounds(self._year_key)
+        return None
+
     async def _load_files(self, *, show_overlay: bool = True) -> None:
+        self._load_seq += 1
+        seq = self._load_seq
         if show_overlay:
             show_widget_loading(self._table, "Loading…")
         try:
-            folders = self._child_folders()
-            # Filename search should not hide folder rows unless they match too
-            needle = self._search.text().strip().lower()
-            if needle:
+            q = self._search.text().strip()
+            in_period = bool(self._year_key or self._month_key)
+            # Subfolders only show at the folder level (not inside YYYY / MM).
+            folders = [] if in_period else self._child_folders()
+            if q:
+                needle = q.lower()
                 folders = [
                     f
                     for f in folders
@@ -1324,68 +1422,83 @@ class ReceiptRecordsPanel(QWidget):
                         f.get("display_label") or f.get("label") or f.get("ref_key") or ""
                     ).lower()
                 ]
-            # Windows Explorer style: kind roots (Items / Suppliers / …) show
-            # destination folders only. Files appear only inside a concrete folder
-            # so they do not duplicate at “All” and again under the item.
-            # Exception: an active filename search at All still lists matches.
-            q = self._search.text().strip()
-            if self._selected is None and not q:
-                self._files = []
-            else:
-                kwargs: dict[str, Any] = {
-                    "kind": self._kind,
-                    "q": q,
-                    "date_from": self._date_from.date().toString("yyyy-MM-dd"),
-                    "date_to": self._date_to.date().toString("yyyy-MM-dd"),
-                    "limit": 500,
-                }
-                if self._selected:
-                    if self._kind == "custom" and self._selected.get("id"):
-                        kwargs["folder_id"] = str(self._selected["id"])
-                    else:
-                        kwargs["ref_key"] = str(self._selected.get("ref_key") or "")
-                self._files = await list_record_files(**kwargs)
 
-            # Inside an item/folder: group by File-as month (like Storage YYYY/MM),
-            # unless searching or already drilled into a month.
+            year_rows: list[dict[str, Any]] = []
             month_rows: list[dict[str, Any]] = []
-            files_out = list(self._files)
-            group_by_month = bool(
-                self._selected is not None and not q and not self._month_key
-            )
-            if group_by_month:
-                buckets: dict[str, list[dict[str, Any]]] = {}
-                for row in self._files:
-                    key = _file_month_key(row) or "unknown"
-                    buckets.setdefault(key, []).append(row)
-                for key in sorted(buckets.keys(), reverse=True):
-                    rows = buckets[key]
-                    total_size = sum(int(r.get("size") or 0) for r in rows)
-                    month_rows.append(
-                        {
-                            "_row_kind": "month",
-                            "month_key": key,
-                            "label": (
-                                _month_folder_label(key)
-                                if key != "unknown"
-                                else "Unknown month"
-                            ),
-                            "file_count": len(rows),
-                            "total_size": total_size,
-                        }
-                    )
-                files_out = []
-            elif self._month_key:
-                files_out = [
-                    r
-                    for r in self._files
-                    if _file_month_key(r) == self._month_key
-                ]
+            files: list[dict[str, Any]] = []
+            scope = self._scope_filters()
 
+            if q:
+                # Explorer search: this folder + every subfolder, limited to the
+                # open year / month. At a kind root it searches the whole kind.
+                filters: dict[str, Any] = {**scope, "q": q}
+                if scope.get("folder_id"):
+                    filters["include_subfolders"] = True
+                bounds = self._location_bounds()
+                if bounds:
+                    filters["date_from"], filters["date_to"] = bounds
+                files = await list_all_record_files(max_rows=5_000, **filters)
+                if self._month_key == "unknown" or self._year_key == "unknown":
+                    files = [r for r in files if not _file_month_key(r)]
+            elif self._selected is None:
+                # Kind roots list destination folders only (no duplicate files).
+                files = []
+            elif self._month_key:
+                bounds = self._location_bounds()
+                if bounds:
+                    files = await list_all_record_files(
+                        date_from=bounds[0], date_to=bounds[1], **scope
+                    )
+                else:  # "Unknown month": rows with no usable date
+                    files = [
+                        r
+                        for r in await list_all_record_files(**scope)
+                        if not _file_month_key(r)
+                    ]
+            else:
+                months = await list_record_months(**scope)
+                if self._year_key:
+                    for m in months:
+                        if str(m.get("year") or "") != self._year_key:
+                            continue
+                        key = str(m.get("month_key") or "")
+                        month_rows.append(
+                            {
+                                "_row_kind": "month",
+                                "month_key": key,
+                                "label": _month_short_label(key),
+                                "file_count": int(m.get("file_count") or 0),
+                                "total_size": int(m.get("total_size") or 0),
+                            }
+                        )
+                else:
+                    years: dict[str, dict[str, int]] = {}
+                    for m in months:
+                        y = str(m.get("year") or "unknown")
+                        agg = years.setdefault(
+                            y, {"months": 0, "file_count": 0, "total_size": 0}
+                        )
+                        agg["months"] += 1
+                        agg["file_count"] += int(m.get("file_count") or 0)
+                        agg["total_size"] += int(m.get("total_size") or 0)
+                    for y in sorted(years):
+                        year_rows.append(
+                            {
+                                "_row_kind": "year",
+                                "year_key": y,
+                                "label": _year_label(y),
+                                **years[y],
+                            }
+                        )
+
+            if seq != self._load_seq:
+                return  # a newer navigation already replaced this view
+            self._files = files
             self._content_rows = (
                 [{"_row_kind": "folder", "folder": f} for f in folders]
+                + year_rows
                 + month_rows
-                + [{"_row_kind": "file", "file": f} for f in files_out]
+                + [{"_row_kind": "file", "file": f} for f in files]
             )
             self._fill_table()
             dest = (
@@ -1394,16 +1507,30 @@ class ReceiptRecordsPanel(QWidget):
                 or (self._selected or {}).get("ref_key")
                 or f"All {self._kind}"
             )
+            if self._year_key:
+                dest = f"{dest} / {_year_label(self._year_key)}"
             if self._month_key:
-                dest = f"{dest} · {_month_folder_label(self._month_key)}"
-            self._status.setText(
-                f"{len(folders)} folder(s)"
-                + (f" · {len(month_rows)} month(s)" if month_rows else "")
-                + f" · {len(files_out)} file(s) · {dest}"
+                dest = f"{dest} / {_month_short_label(self._month_key)}"
+            parts = [f"{len(folders)} folder(s)"]
+            if year_rows:
+                parts.append(f"{len(year_rows)} year(s)")
+            if month_rows:
+                parts.append(f"{len(month_rows)} month(s)")
+            total_files = (
+                sum(int(r.get("file_count") or 0) for r in year_rows + month_rows)
+                if (year_rows or month_rows)
+                else len(files)
             )
+            parts.append(f"{total_files} file(s)")
+            text = " · ".join(parts) + f" · {dest}"
+            if q:
+                text = f"Search “{q}” in {self._location_name()} (incl. subfolders) · " + text
+            self._status.setText(text)
             self._sync_records_address(push_history=False)
             self._sync_up_enabled()
         except Exception as exc:
+            if seq != self._load_seq:
+                return
             self._files = []
             self._content_rows = []
             self._fill_table()
@@ -1415,6 +1542,7 @@ class ReceiptRecordsPanel(QWidget):
     def _fill_table(self) -> None:
         self._table.setRowCount(0)
         cut_ids = self._cut_file_ids()
+        searching = bool(self._search.text().strip())
         for idx, entry in enumerate(self._content_rows):
             r = self._table.rowCount()
             self._table.insertRow(r)
@@ -1446,26 +1574,56 @@ class ReceiptRecordsPanel(QWidget):
                     )
                 payload = {"_row_kind": "folder", "folder": folder}
                 icon = qta.icon("mdi.folder-outline", color=_ACCENT)
+            elif entry.get("_row_kind") == "year":
+                year_key = str(entry.get("year_key") or "")
+                name = str(entry.get("label") or _year_label(year_key))
+                total_size = int(entry.get("total_size") or 0)
+                file_count = int(entry.get("file_count") or 0)
+                n_months = int(entry.get("months") or 0)
+                values = [
+                    name,
+                    "Year",
+                    "—",
+                    year_key if year_key != "unknown" else "—",
+                    f"{year_key}/" if year_key != "unknown" else "—",
+                    f"{n_months} month(s) · {file_count} file(s)",
+                    _fmt_size(total_size),
+                ]
+                tip = (
+                    f"Open year {name}\n"
+                    f"{n_months} month(s) · {file_count} file(s) · {_fmt_size(total_size)}"
+                )
+                payload = {
+                    "_row_kind": "year",
+                    "year_key": year_key,
+                    "label": name,
+                }
+                icon = qta.icon("mdi.folder-outline", color=_FOLDER)
             elif entry.get("_row_kind") == "month":
                 month_key = str(entry.get("month_key") or "")
-                name = str(entry.get("label") or _month_folder_label(month_key))
+                name = str(entry.get("label") or _month_short_label(month_key))
                 total_size = int(entry.get("total_size") or 0)
                 file_count = int(entry.get("file_count") or 0)
                 size_s = _fmt_size(total_size) if total_size > 0 else (
                     "0 B" if file_count == 0 else "—"
                 )
                 ym_path = month_key.replace("-", "/") if month_key else "—"
+                long_name = (
+                    _month_folder_label(month_key)
+                    if month_key != "unknown"
+                    else "Unknown month"
+                )
                 values = [
                     name,
                     "Month",
                     "—",
                     month_key or "—",
                     ym_path,
-                    f"{file_count} file(s)",
+                    f"{long_name} · {file_count} file(s)",
                     size_s,
                 ]
                 tip = (
-                    f"Open filing month {name}\n"
+                    f"Open filing month {long_name}\n"
                     f"{file_count} file(s) · {_fmt_size(total_size)}\n"
                     f"Server path …/{ym_path}/"
                 )
@@ -1498,12 +1656,17 @@ class ReceiptRecordsPanel(QWidget):
                 filed = str(rec.get("file_date") or "").strip()
                 filed_display = filed if filed else _fmt_when(row.get("uploaded_at"))
                 name = str(row.get("original_filename") or "—")
+                dest_s = kind_title
+                if searching:
+                    # Hits come from subfolders / other months: show where.
+                    mk = _file_month_key(row)
+                    dest_s = mk.replace("-", "/") if mk else kind_title
                 values = [
                     name,
                     type_s,
                     status_s,
                     filed_display,
-                    kind_title,
+                    dest_s,
                     note,
                     _fmt_size(int(row.get("size") or 0)),
                 ]
@@ -1557,17 +1720,30 @@ class ReceiptRecordsPanel(QWidget):
             folder = data.get("folder") or {}
             self._open_folder(folder)
             return
+        if data.get("_row_kind") == "year":
+            self._open_year(str(data.get("year_key") or ""))
+            return
         if data.get("_row_kind") == "month":
             self._open_month(str(data.get("month_key") or ""))
             return
         self._view_selected()
 
+    def _open_year(self, year_key: str) -> None:
+        key = (year_key or "").strip()
+        if not key:
+            return
+        self._clear_search_silently()
+        self._year_key = key
+        self._month_key = None
+        self._sync_records_address(push_history=True)
+        schedule_coro(self._load_files())
+
     def _open_month(self, month_key: str) -> None:
         key = (month_key or "").strip()
-        if not key or key == "unknown":
-            # Still allow opening unknown bucket
-            if not key:
-                return
+        if not key:
+            return
+        self._clear_search_silently()
+        self._year_key = "unknown" if key == "unknown" else key[:4]
         self._month_key = key
         self._sync_records_address(push_history=True)
         schedule_coro(self._load_files())
@@ -1576,7 +1752,7 @@ class ReceiptRecordsPanel(QWidget):
         """Drill into a folder — sync left tree + reload contents."""
         if not folder:
             return
-        self._month_key = None
+        self._year_key = self._month_key = None
         self._reselect(
             {
                 "id": folder.get("id"),
@@ -1586,8 +1762,13 @@ class ReceiptRecordsPanel(QWidget):
         # _reselect sets current tree item → _on_dest_changed loads files
 
     def _go_up(self) -> None:
-        if self._month_key:
-            self._month_key = None
+        # Explorer order: MM → YYYY → folder → parent folder → kind root
+        if self._month_key or self._year_key:
+            self._clear_search_silently()
+            if self._month_key:
+                self._month_key = None
+            else:
+                self._year_key = None
             self._sync_records_address(push_history=True)
             schedule_coro(self._load_files())
             return
@@ -1618,6 +1799,9 @@ class ReceiptRecordsPanel(QWidget):
         data = self._selected_content()
         if data and data.get("_row_kind") == "folder":
             self._open_folder(data.get("folder") or {})
+            return
+        if data and data.get("_row_kind") == "year":
+            self._open_year(str(data.get("year_key") or ""))
             return
         if data and data.get("_row_kind") == "month":
             self._open_month(str(data.get("month_key") or ""))
@@ -1955,7 +2139,10 @@ class ReceiptRecordsPanel(QWidget):
             cancellable=True,
         ) as busy:
             on_progress = busy.transfer_callback(
-                suffix=f"Browse folder …/{file_ym}/"
+                destination=(
+                    f"{self._current_folder_name()} › "
+                    f"{file_ym.replace('/', ' › ')}"
+                )
             )
 
             try:
@@ -2023,17 +2210,25 @@ class ReceiptRecordsPanel(QWidget):
         *,
         folder: dict[str, Any] | None = None,
         month_key: str = "",
+        year_key: str = "",
     ) -> str:
         folder_label = self._folder_label_for_pack(folder)
-        month = (month_key or self._month_key or "").strip()
-        month_label = _month_folder_label(month) if month else ""
-        return f"{records_zip_stem(folder_label, month_label)}.zip"
+        if folder is None and not month_key and not year_key:
+            month_key = self._month_key or ""
+            year_key = self._year_key or ""
+        month = (month_key or "").strip()
+        if month:
+            period = _month_folder_label(month) if month != "unknown" else "Unknown month"
+        else:
+            period = _year_label(year_key) if year_key else ""
+        return f"{records_zip_stem(folder_label, period)}.zip"
 
     def _pack_filters(
         self,
         *,
         folder: dict[str, Any] | None = None,
         month_key: str = "",
+        year_key: str = "",
         include_search: bool = True,
     ) -> dict[str, str]:
         """Build list/pack filters for the current view or a targeted folder/month."""
@@ -2049,25 +2244,35 @@ class ReceiptRecordsPanel(QWidget):
             else:
                 kwargs["ref_key"] = str(target.get("ref_key") or "")
 
-        month = (month_key or "").strip() or (
-            "" if folder is not None else (self._month_key or "")
-        )
-        bounds = _month_date_bounds(month) if month else None
+        month = (month_key or "").strip()
+        year = (year_key or "").strip()
+        if folder is None and not month and not year:
+            # Current location: …/YYYY/MM, …/YYYY, or the whole folder.
+            month = self._month_key or ""
+            year = self._year_key or ""
+        bounds = None
+        if month and month != "unknown":
+            bounds = _month_date_bounds(month)
+        elif year and year != "unknown":
+            bounds = _year_date_bounds(year)
         if bounds:
             kwargs["date_from"], kwargs["date_to"] = bounds
         else:
-            kwargs["date_from"] = self._date_from.date().toString("yyyy-MM-dd")
-            kwargs["date_to"] = self._date_to.date().toString("yyyy-MM-dd")
+            kwargs["date_from"] = kwargs["date_to"] = ""
         return kwargs
 
     async def _download_pack_from_rows(
         self,
         *,
         folder_rows: list[dict[str, Any]] | None = None,
+        year_rows: list[dict[str, Any]] | None = None,
         month_rows: list[dict[str, Any]] | None = None,
     ) -> None:
         folder_rows = folder_rows or []
         month_rows = month_rows or []
+        if year_rows:
+            await self._download_pack(year_key=str(year_rows[0].get("year_key") or ""))
+            return
         if month_rows:
             month_key = str(month_rows[0].get("month_key") or "")
             await self._download_pack(month_key=month_key)
@@ -2083,10 +2288,13 @@ class ReceiptRecordsPanel(QWidget):
         *,
         folder: dict[str, Any] | None = None,
         month_key: str = "",
+        year_key: str = "",
     ) -> None:
         from tahmeed.ui.file_dialogs import get_save_file_name
 
-        default_name = self._pack_default_name(folder=folder, month_key=month_key)
+        default_name = self._pack_default_name(
+            folder=folder, month_key=month_key, year_key=year_key
+        )
         path, _ = await await_blocking(
             lambda: get_save_file_name(
                 self,
@@ -2098,7 +2306,9 @@ class ReceiptRecordsPanel(QWidget):
         if not path:
             return
 
-        filters = self._pack_filters(folder=folder, month_key=month_key)
+        filters = self._pack_filters(
+            folder=folder, month_key=month_key, year_key=year_key
+        )
         with UploadBusy(
             self,
             "Preparing download…",

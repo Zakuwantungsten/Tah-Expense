@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime
 from typing import Annotated, Any
 
@@ -21,13 +22,16 @@ from pydantic import BaseModel, Field
 
 from .audit_ops import record_operation_event
 from .chunked_upload_ops import (
+    BUNDLE_MAX_BYTES,
     ChunkedUploadError,
     create_session as create_chunked_session,
     discard_session as discard_chunked_session,
     discard_sessions as discard_chunked_sessions,
+    parse_bundle,
     parse_upload_ids,
     read_completed_uploads,
     session_status as chunked_session_status,
+    stage_bundle,
     write_chunk as write_chunked_part,
 )
 from .dependencies import Authenticated, Manager, require_roles
@@ -88,6 +92,7 @@ from .receipt_records_ops import (
     list_custom_folders,
     list_record_destinations,
     list_record_files,
+    list_record_months,
     move_record_files,
     parse_record_file_date,
     rename_custom_folder,
@@ -1133,13 +1138,48 @@ async def post_chunked_upload_session(
     db = _database(request)
     base = await resolve_attachments_directory(_settings(request), db)
     try:
-        return create_chunked_session(
-            base, filename=body.filename, size=body.size, owner=_chunk_owner(actor)
+        # Disk work (mkdir / truncate / free-space check) off the event loop.
+        return await asyncio.to_thread(
+            create_chunked_session,
+            base,
+            filename=body.filename,
+            size=body.size,
+            owner=_chunk_owner(actor),
         )
     except ChunkedUploadError as exc:
         raise _chunked_api_error(exc) from None
     except OSError as exc:
         raise ApiError(500, "storage_error", "Could not stage upload") from exc
+
+
+@receipts.post("/uploads/bundle", status_code=status.HTTP_201_CREATED)
+async def post_chunked_upload_bundle(request: Request, actor: DeskActor) -> dict[str, Any]:
+    """Stage many small files in one request (raw body, see ``parse_bundle``).
+
+    Returns one finished ``upload_id`` per file, in order, for the usual
+    ``upload_ids`` endpoints. Big files keep using per-file chunk sessions.
+    """
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > BUNDLE_MAX_BYTES:
+        raise ApiError(413, "bundle_too_large", "Upload bundle is too large")
+    buf = bytearray()
+    async for piece in request.stream():
+        buf.extend(piece)
+        if len(buf) > BUNDLE_MAX_BYTES:
+            raise ApiError(413, "bundle_too_large", "Upload bundle is too large")
+    db = _database(request)
+    base = await resolve_attachments_directory(_settings(request), db)
+    try:
+        files = parse_bundle(bytes(buf))
+        del buf
+        items = await asyncio.to_thread(
+            stage_bundle, base, files, owner=_chunk_owner(actor)
+        )
+    except ChunkedUploadError as exc:
+        raise _chunked_api_error(exc) from None
+    except OSError as exc:
+        raise ApiError(500, "storage_error", "Could not stage upload") from exc
+    return {"items": items}
 
 
 @receipts.get("/uploads/{upload_id}")
@@ -1796,6 +1836,7 @@ async def get_record_files(
     date_to: date | None = None,
     limit: int = Query(200, ge=1, le=2000),
     offset: int = Query(0, ge=0, le=10_000_000),
+    include_subfolders: bool = Query(False),
 ) -> dict[str, Any]:
     try:
         items = await list_record_files(
@@ -1808,10 +1849,34 @@ async def get_record_files(
             date_to=date_to,
             limit=limit,
             offset=offset,
+            include_subfolders=include_subfolders,
         )
     except ValueError as exc:
         raise ApiError(422, "invalid_filter", str(exc)) from None
     return {"items": json_safe(items), "total": len(items), "offset": offset}
+
+
+@receipts.get("/records/months")
+async def get_record_months(
+    request: Request,
+    _user: Manager,
+    kind: str = Query(""),
+    ref_key: str = Query(""),
+    folder_id: str = Query(""),
+    include_subfolders: bool = Query(False),
+) -> dict[str, Any]:
+    """Year/month filing buckets for one destination (uncapped)."""
+    try:
+        items = await list_record_months(
+            _database(request),
+            kind=kind,
+            ref_key=ref_key,
+            folder_id=folder_id,
+            include_subfolders=include_subfolders,
+        )
+    except ValueError as exc:
+        raise ApiError(422, "invalid_filter", str(exc)) from None
+    return {"items": items}
 
 
 @receipts.post("/records/upload", status_code=status.HTTP_201_CREATED)

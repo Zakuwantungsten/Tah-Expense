@@ -220,3 +220,74 @@ def test_park_endpoint_rejects_incomplete_upload(tmp_path: Path, small_chunks, m
         res = client.post("/v1/receipts/files/upload", data={"upload_ids": uid})
         assert res.status_code == 409
         assert res.json()["error"]["code"] == "upload_incomplete"
+
+
+def _bundle(files: list[tuple[str, bytes]]) -> bytes:
+    import json as _json
+
+    manifest = _json.dumps(
+        {"files": [{"name": n, "size": len(d)} for n, d in files]}
+    ).encode()
+    return (
+        ops.BUNDLE_MAGIC
+        + len(manifest).to_bytes(4, "big")
+        + manifest
+        + b"".join(d for _n, d in files)
+    )
+
+
+def test_bundle_stages_finished_sessions_in_order(tmp_path: Path, small_chunks) -> None:
+    """Many small files in one request → consumable upload_ids, exact bytes."""
+    base = tmp_path / "att"
+    files = [("a.pdf", b"0123456789"), ("Ünïcode cover.jpg", b"xyz"), ("c.pdf", b"Q")]
+    staged = ops.stage_bundle(base, ops.parse_bundle(_bundle(files)), owner="u")
+    assert [s["filename"] for s in staged] == [n for n, _ in files]
+    got = ops.read_completed_uploads(base, [s["upload_id"] for s in staged], owner="u")
+    assert got == files
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda b: b[:-1],  # truncated
+        lambda b: b + b"!",  # trailing bytes
+        lambda b: b"NOPE" + b[4:],  # wrong magic
+    ],
+)
+def test_bad_bundle_rejected(mutate) -> None:
+    body = mutate(_bundle([("a.pdf", b"abc"), ("b.pdf", b"de")]))
+    with pytest.raises(ops.ChunkedUploadError):
+        ops.parse_bundle(body)
+
+
+def test_bundle_failure_rolls_back_staged_files(tmp_path: Path, monkeypatch) -> None:
+    base = tmp_path / "att"
+    real = ops.create_session
+    calls = {"n": 0}
+
+    def flaky(*a, **kw):  # noqa: ANN002, ANN003
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("disk went away")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(ops, "create_session", flaky)
+    with pytest.raises(OSError):
+        ops.stage_bundle(base, [("a.pdf", b"1"), ("b.pdf", b"2")], owner="u")
+    root = ops.chunked_root(base)
+    assert not root.exists() or not any(root.iterdir())
+
+
+def test_bundle_endpoint_round_trip(tmp_path: Path) -> None:
+    files = [("one.pdf", b"%PDF-1"), ("two.pdf", b"%PDF-22")]
+    with TestClient(_app(tmp_path, _user())) as client:
+        res = client.post(
+            "/v1/receipts/uploads/bundle",
+            content=_bundle(files),
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert res.status_code == 201, res.text
+        items = res.json()["items"]
+        assert [i["filename"] for i in items] == ["one.pdf", "two.pdf"]
+        bad = client.post("/v1/receipts/uploads/bundle", content=b"garbage")
+        assert bad.status_code == 422

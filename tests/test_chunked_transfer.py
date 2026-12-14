@@ -17,9 +17,13 @@ from tahmeed.services.api_client import ApiClient
 class FakeServer:
     """Minimal stand-in for the receipts chunked-upload + file-open routes."""
 
-    def __init__(self, *, chunk_size: int = 1000, legacy: bool = False) -> None:
+    def __init__(
+        self, *, chunk_size: int = 1000, legacy: bool = False, bundles: bool = False
+    ) -> None:
         self.chunk_size = chunk_size
         self.legacy = legacy
+        self.bundles = bundles
+        self.bundle_posts = 0
         self.sessions: dict[str, dict] = {}
         self.fail_once: set[tuple[str, int]] = set()
         self.chunk_puts = 0
@@ -31,6 +35,30 @@ class FakeServer:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if path == "/v1/receipts/uploads/bundle" and request.method == "POST":
+            if not self.bundles:
+                return httpx.Response(404, json={"detail": "Not Found"})
+            self.bundle_posts += 1
+            body = request.content
+            head = len(b"TBND1\n")
+            assert body.startswith(b"TBND1\n")
+            mlen = int.from_bytes(body[head : head + 4], "big")
+            manifest = json.loads(body[head + 4 : head + 4 + mlen])
+            pos = head + 4 + mlen
+            items = []
+            for entry in manifest["files"]:
+                uid = f"{len(self.sessions):032x}"
+                data = body[pos : pos + entry["size"]]
+                pos += entry["size"]
+                self.sessions[uid] = {
+                    "name": entry["name"],
+                    "size": len(data),
+                    "parts": {0: data},
+                    "count": 1,
+                }
+                items.append({"upload_id": uid, "filename": entry["name"]})
+            assert pos == len(body)
+            return httpx.Response(201, json={"items": items})
         if path == "/v1/receipts/uploads" and request.method == "POST":
             if self.legacy:
                 return httpx.Response(404, json={"detail": "Not Found"})
@@ -152,7 +180,8 @@ def test_old_server_returns_none_for_multipart_fallback(tmp_path, server) -> Non
     assert uploader.supported is False
 
 
-def test_cancel_discards_staged_sessions(tmp_path, server) -> None:
+def test_cancel_discards_staged_sessions(tmp_path, server, monkeypatch) -> None:
+    monkeypatch.setattr(ct, "BUNDLE_FILE_MAX", 0)  # force the chunk path
     a, _ = _write(tmp_path, "a.pdf", 5000)
     calls = {"n": 0}
 
@@ -218,3 +247,50 @@ def test_format_transfer_progress_shows_speed_and_eta() -> None:
     assert "about 10 s left" in text
     value, maximum = ct.progress_bar_values(snap)
     assert (value, maximum) == (10 * 1024, 50 * 1024)
+
+
+def test_small_files_travel_in_bundles_big_files_in_chunks(
+    tmp_path, server, monkeypatch
+) -> None:
+    """Many small files → few requests; order and bytes preserved."""
+    server.bundles = True
+    monkeypatch.setattr(ct, "BUNDLE_FILE_MAX", 3000)
+    monkeypatch.setattr(ct, "BUNDLE_TARGET", 1000)
+    smalls = [_write(tmp_path, f"cn-{i}.pdf", 300 + i) for i in range(10)]
+    big, big_bytes = _write(tmp_path, "scan.pdf", 4321)
+    files = [smalls[0], (big, big_bytes), *smalls[1:]]
+    total = sum(len(d) for _p, d in files)
+    snaps: list[ct.TransferSnapshot] = []
+    progress = ct.TransferProgress(
+        bytes_total=total, files_total=len(files), on_progress=snaps.append, min_interval=0
+    )
+
+    ids, _ = asyncio.run(ct.stage_files([p for p, _d in files], progress=progress))
+
+    assert ids is not None and len(ids) == len(files)
+    for uid, (_p, data) in zip(ids, files):
+        assert server.assembled(uid) == data
+    # 10 small files (~3 KB) at 1000-byte bundles → 4 bundle POSTs, not 20 requests.
+    assert server.bundle_posts == 4
+    # Big file still went chunked; payload bytes counted exactly (no header bytes).
+    assert server.chunk_puts == 5
+    assert progress.bytes_done == total
+    assert snaps[-1].files_done == len(files)
+
+
+def test_bundle_route_missing_falls_back_per_file(tmp_path, server) -> None:
+    server.bundles = False  # API from before bundles
+    paths = [_write(tmp_path, f"f{i}.pdf", 50)[0] for i in range(3)]
+    ids, uploader = asyncio.run(ct.stage_files(paths, progress=None))
+    assert ids is not None and len(ids) == 3
+    assert uploader.bundles_supported is False
+    assert server.chunk_puts == 3
+
+
+def test_plan_bundles_respects_limits(monkeypatch) -> None:
+    monkeypatch.setattr(ct, "BUNDLE_FILE_MAX", 100)
+    monkeypatch.setattr(ct, "BUNDLE_TARGET", 250)
+    monkeypatch.setattr(ct, "BUNDLE_MAX_FILES", 3)
+    bundles, big = ct.plan_bundles([100, 100, 100, 500, 10, 10, 10, 10])
+    assert big == [3]
+    assert bundles == [[0, 1], [2, 4, 5], [6, 7]]

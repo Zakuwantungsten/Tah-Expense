@@ -1,0 +1,4 @@
+# Desktop test tooling (backend has its own in backend/pyproject.toml [dev]).
+-r requirements.txt
+pytest>=8.3
+pytest-asyncio>=1.0

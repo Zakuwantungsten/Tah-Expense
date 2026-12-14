@@ -42,6 +42,19 @@ _DATA = "data.part"
 _CHUNKS = "chunks"
 # Buffer this much of a chunk body before each (threaded) disk write.
 _WRITE_BATCH = 1024 * 1024
+# Stale-session sweep walks every staging folder: at most once a minute per
+# worker, not on every new session (a 200-file batch opened 200 sessions).
+_SWEEP_INTERVAL = 60.0
+_last_sweep = 0.0
+
+# Bundles: many small files in ONE request (see ``parse_bundle``). Each
+# request through Cloudflare + auth costs a few hundred ms no matter how small
+# the body, so 200 covernotes as 400 requests were latency-bound (~2 MB/s on a
+# 50 Mbps line). Raw body (not multipart) so nothing spools to the 64 MB /tmp.
+BUNDLE_MAGIC = b"TBND1\n"
+BUNDLE_MAX_BYTES = 24 * 1024 * 1024
+BUNDLE_MAX_FILES = 128
+_BUNDLE_MANIFEST_MAX = 256 * 1024
 
 
 class ChunkedUploadError(ValueError):
@@ -128,6 +141,94 @@ def sweep_stale_sessions(base: Path, *, now: float | None = None) -> int:
     return removed
 
 
+def _maybe_sweep(base: Path) -> None:
+    global _last_sweep
+    now = time.monotonic()
+    if _last_sweep and now - _last_sweep < _SWEEP_INTERVAL:
+        return
+    _last_sweep = now
+    sweep_stale_sessions(base)
+
+
+def parse_bundle(body: bytes) -> list[tuple[str, bytes]]:
+    """Split a bundle body into ``(filename, bytes)``.
+
+    Layout: ``BUNDLE_MAGIC`` · 4-byte big-endian manifest length · manifest
+    JSON ``{"files": [{"name": str, "size": int}, ...]}`` · file bytes back to
+    back in manifest order. Sizes must account for every byte exactly.
+    """
+
+    def bad(msg: str) -> ChunkedUploadError:
+        return ChunkedUploadError(msg, code="bad_bundle")
+
+    head = len(BUNDLE_MAGIC)
+    if not body.startswith(BUNDLE_MAGIC) or len(body) < head + 4:
+        raise bad("Not an upload bundle")
+    mlen = int.from_bytes(body[head : head + 4], "big")
+    if mlen <= 0 or mlen > _BUNDLE_MANIFEST_MAX or head + 4 + mlen > len(body):
+        raise bad("Bundle manifest length is invalid")
+    try:
+        manifest = json.loads(body[head + 4 : head + 4 + mlen].decode("utf-8"))
+        entries = list(manifest["files"])
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        raise bad("Bundle manifest is not valid JSON") from None
+    if not entries:
+        raise bad("Bundle has no files")
+    if len(entries) > BUNDLE_MAX_FILES:
+        raise bad(f"Bundle has more than {BUNDLE_MAX_FILES} files")
+    out: list[tuple[str, bytes]] = []
+    pos = head + 4 + mlen
+    for entry in entries:
+        try:
+            name = Path(str(entry["name"] or "")).name.strip() or "file"
+            size = int(entry["size"])
+        except (KeyError, TypeError, ValueError):
+            raise bad("Bundle entry needs name and size") from None
+        if size <= 0:
+            raise ChunkedUploadError(f"Empty file rejected: {name}", code="empty_file")
+        if pos + size > len(body):
+            raise bad(f"Bundle is truncated at '{name}'")
+        out.append((name, body[pos : pos + size]))
+        pos += size
+    if pos != len(body):
+        raise bad("Bundle has trailing bytes")
+    return out
+
+
+def stage_bundle(
+    base: Path, files: list[tuple[str, bytes]], *, owner: str
+) -> list[dict[str, Any]]:
+    """Stage each file as a finished session (all parts present).
+
+    Same on-disk shape as a chunked session, so ``read_completed_uploads`` and
+    every ``upload_ids`` endpoint accept them unchanged. All-or-nothing: on
+    any failure the sessions created so far are removed.
+    """
+    made: list[dict[str, Any]] = []
+    try:
+        for name, data in files:
+            session = create_session(base, filename=name, size=len(data), owner=owner)
+            folder = chunked_root(base) / session["upload_id"]
+            with (folder / _DATA).open("r+b") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            for index in range(int(session["chunk_count"])):
+                (folder / _CHUNKS / str(index)).write_bytes(b"")
+            made.append(
+                {
+                    "upload_id": session["upload_id"],
+                    "filename": session["filename"],
+                    "size": session["size"],
+                }
+            )
+    except BaseException:
+        for row in made:
+            discard_session(base, row["upload_id"], owner=owner)
+        raise
+    return made
+
+
 def create_session(
     base: Path, *, filename: str, size: int, owner: str
 ) -> dict[str, Any]:
@@ -141,7 +242,7 @@ def create_session(
 
     root = chunked_root(base)
     root.mkdir(parents=True, exist_ok=True)
-    sweep_stale_sessions(base)
+    _maybe_sweep(base)
     try:
         free = shutil.disk_usage(root).free
     except OSError:

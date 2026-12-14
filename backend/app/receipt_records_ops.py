@@ -1255,6 +1255,128 @@ async def _approved_bridge_files(
     return out
 
 
+async def custom_folder_subtree_ids(db: Any, folder_id: str) -> list[str]:
+    """``folder_id`` plus every live descendant custom folder id."""
+    root = (folder_id or "").strip()
+    if not root:
+        return []
+    children: dict[str, list[str]] = {}
+    for row in await list_custom_folders(db):
+        cid = str(row.get("id") or "").strip()
+        if cid:
+            children.setdefault(str(row.get("parent_id") or ""), []).append(cid)
+    out: list[str] = []
+    seen: set[str] = set()
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        out.append(cur)
+        stack.extend(children.get(cur) or [])
+    return out
+
+
+async def _record_scope_query(
+    db: Any,
+    *,
+    kind: str = "",
+    ref_key: str = "",
+    folder_id: str = "",
+    include_subfolders: bool = False,
+) -> dict[str, Any]:
+    """Base Mongo filter for live Records files in one destination."""
+    query: dict[str, Any] = {
+        "record": {"$exists": True, "$ne": None},
+        "security_rejected": {"$ne": True},
+        "trashed": {"$ne": True},
+    }
+    kind_key = (kind or "").strip().lower()
+    if kind_key:
+        if kind_key not in RECORD_KINDS:
+            raise ValueError("kind must be item, supplier, separate, or custom")
+        query["record.kind"] = kind_key
+    fid = (folder_id or "").strip()
+    if fid:
+        if include_subfolders:
+            ids = await custom_folder_subtree_ids(db, fid)
+            query["record.folder_id"] = {"$in": ids or [fid]}
+        else:
+            query["record.folder_id"] = fid
+    rk = " ".join((ref_key or "").split())
+    if rk:
+        query["record.ref_key"] = rk
+    return query
+
+
+def _record_month_key(doc: dict[str, Any]) -> str:
+    """``YYYY-MM`` filing month (record.file_date, else uploaded_at) or ``unknown``."""
+    day = _effective_record_day(doc)
+    return day.strftime("%Y-%m") if day is not None else "unknown"
+
+
+async def list_record_months(
+    db: Any,
+    *,
+    kind: str = "",
+    ref_key: str = "",
+    folder_id: str = "",
+    include_subfolders: bool = False,
+    include_approved: bool = True,
+) -> list[dict[str, Any]]:
+    """Every filing month in a destination with file count + bytes.
+
+    Built from the whole destination (no page cap), so the Year → Month
+    browse never loses months when a newer upload batch lands.
+    """
+    query = await _record_scope_query(
+        db,
+        kind=kind,
+        ref_key=ref_key,
+        folder_id=folder_id,
+        include_subfolders=include_subfolders,
+    )
+    docs = await db.receipt_files.find(
+        query,
+        {"record.file_date": 1, "uploaded_at": 1, "size": 1},
+    ).to_list(length=None)
+    buckets: dict[str, dict[str, int]] = {}
+
+    def _add(doc: dict[str, Any], size: Any) -> None:
+        key = _record_month_key(doc)
+        row = buckets.setdefault(key, {"file_count": 0, "total_size": 0})
+        row["file_count"] += 1
+        row["total_size"] += int(size or 0)
+
+    seen: set[str] = set()
+    for doc in docs:
+        seen.add(str(doc.get("_id") or ""))
+        _add(doc, doc.get("size"))
+
+    kind_key = (kind or "").strip().lower()
+    rk = " ".join((ref_key or "").split())
+    if include_approved and kind_key in {"item", "supplier"} and rk and not folder_id:
+        bridged = await _approved_bridge_files(
+            db, kind=kind_key, ref_key=rk, limit=2_000, exclude_ids=seen
+        )
+        for row in bridged:
+            _add(row, row.get("size"))
+
+    out: list[dict[str, Any]] = []
+    for key in sorted(buckets):
+        stats = buckets[key]
+        out.append(
+            {
+                "month_key": key,
+                "year": key[:4] if key != "unknown" else "unknown",
+                "file_count": stats["file_count"],
+                "total_size": stats["total_size"],
+            }
+        )
+    return out
+
+
 async def list_record_files(
     db: Any,
     *,
@@ -1268,23 +1390,18 @@ async def list_record_files(
     offset: int = 0,
     exclude_ids: set[str] | None = None,
     include_approved: bool = True,
+    include_subfolders: bool = False,
 ) -> list[dict[str, Any]]:
-    query: dict[str, Any] = {
-        "record": {"$exists": True, "$ne": None},
-        "security_rejected": {"$ne": True},
-        "trashed": {"$ne": True},
-    }
+    query = await _record_scope_query(
+        db,
+        kind=kind,
+        ref_key=ref_key,
+        folder_id=folder_id,
+        include_subfolders=include_subfolders,
+    )
     kind_key = (kind or "").strip().lower()
-    if kind_key:
-        if kind_key not in RECORD_KINDS:
-            raise ValueError("kind must be item, supplier, separate, or custom")
-        query["record.kind"] = kind_key
     fid = (folder_id or "").strip()
-    if fid:
-        query["record.folder_id"] = fid
     rk = " ".join((ref_key or "").split())
-    if rk:
-        query["record.ref_key"] = rk
 
     skip_ids = {str(x).strip() for x in (exclude_ids or set()) if str(x or "").strip()}
     if skip_ids:

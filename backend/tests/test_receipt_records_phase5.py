@@ -447,3 +447,91 @@ async def test_discard_record_upload_batch_removes_files(tmp_path: Path) -> None
     assert await db.receipt_files.find_one({"_id": second["id"]}) is None
     assert not path1.exists()
     assert not path2.exists()
+
+
+@pytest.mark.asyncio
+async def test_record_months_cover_whole_folder_beyond_page_cap() -> None:
+    """Prod bug: months vanished when >500 newer uploads pushed them off page 1.
+
+    The month list must come from every file in the folder, not a capped page.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from app.receipt_records_ops import list_record_months
+
+    db = FakeDB()
+    folder = await create_custom_folder(db, label="Covernotes")
+    base_time = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    docs: list[dict] = []
+    # 600 newest uploads filed as May; 40 older uploads filed as July 2026,
+    # 3 filed as December 2025 — those would sit past a 500-row page.
+    plan = [("2026-05-10", 600), ("2026-07-02", 40), ("2025-12-20", 3)]
+    n = 0
+    for file_date, count in plan:
+        for _ in range(count):
+            n += 1
+            docs.append(
+                {
+                    "_id": ObjectId(),
+                    "original_filename": f"cn-{n}.pdf",
+                    "size": 1000,
+                    "uploaded_at": base_time - timedelta(seconds=n),
+                    "record": {
+                        "kind": "custom",
+                        "folder_id": folder["id"],
+                        "file_date": file_date,
+                    },
+                }
+            )
+    db.receipt_files.documents.extend(docs)
+
+    months = await list_record_months(db, kind="custom", folder_id=folder["id"])
+    by_key = {m["month_key"]: m for m in months}
+    assert set(by_key) == {"2025-12", "2026-05", "2026-07"}
+    assert by_key["2026-07"]["file_count"] == 40
+    assert by_key["2026-07"]["total_size"] == 40_000
+    assert by_key["2025-12"]["year"] == "2025"
+    assert [m["month_key"] for m in months] == sorted(by_key)
+
+    # Opening July lists exactly July's files via its date bounds.
+    from datetime import date as date_cls
+
+    july = await list_record_files(
+        db,
+        kind="custom",
+        folder_id=folder["id"],
+        date_from=date_cls(2026, 7, 1),
+        date_to=date_cls(2026, 7, 31),
+        limit=2000,
+    )
+    assert len(july) == 40
+
+
+@pytest.mark.asyncio
+async def test_record_search_includes_subfolders(tmp_path: Path) -> None:
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    leaf = await ensure_custom_folder_path(db, path="Comesa/Kenya")
+    parent_id = leaf["parent_id"]
+    other = await create_custom_folder(db, label="ABSA")
+    for folder_id, name in (
+        (parent_id, "invoice-top.pdf"),
+        (leaf["id"], "invoice-nested.pdf"),
+        (other["id"], "invoice-elsewhere.pdf"),
+    ):
+        dest = await resolve_record_destination(db, kind="custom", folder_id=folder_id)
+        await store_record_file_bytes(
+            db, base, filename=name, content=b"%PDF-1.4 " + name.encode(), destination=dest
+        )
+
+    flat = await list_record_files(db, kind="custom", folder_id=parent_id)
+    assert {r["original_filename"] for r in flat} == {"invoice-top.pdf"}
+
+    deep = await list_record_files(
+        db, kind="custom", folder_id=parent_id, include_subfolders=True
+    )
+    assert {r["original_filename"] for r in deep} == {
+        "invoice-top.pdf",
+        "invoice-nested.pdf",
+    }

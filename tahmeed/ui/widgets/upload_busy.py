@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from collections.abc import Coroutine
 from typing import Any, Optional, TypeVar
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QDialog,
+    QGridLayout,
     QHBoxLayout,
+    QLabel,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -20,10 +24,224 @@ from tahmeed.ui.widgets.brand_loader import BrandLoaderPanel
 
 _T = TypeVar("_T")
 _BLUE = "#0077C5"
+_INK = "#0F172A"
+_MUTED = "#64748B"
 
 
 class UploadCancelled(Exception):
     """User cancelled an UploadBusy operation."""
+
+
+def _fmt_mb(n: float) -> str:
+    from tahmeed.services.chunked_transfer import format_bytes
+
+    return format_bytes(n)
+
+
+def _fmt_clock(seconds: float) -> str:
+    s = max(0, int(seconds))
+    h, rem = divmod(s, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+class _SpeedGraph(QWidget):
+    """Windows-copy-dialog style throughput chart.
+
+    X axis = how far the transfer is (0–100 %), Y = speed. The finished part
+    is tinted, the speed history is a filled area, and a dashed line marks
+    the current speed.
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(104)
+        self._points: list[tuple[float, float]] = []
+        self._fraction = 0.0
+        self._rate = 0.0
+        self._peak = 0.0
+
+    @property
+    def peak(self) -> float:
+        return self._peak
+
+    def push(self, fraction: float, rate: float) -> None:
+        fraction = max(0.0, min(1.0, float(fraction)))
+        rate = max(0.0, float(rate))
+        if rate > 0:
+            if not self._points or fraction - self._points[-1][0] >= 0.004:
+                self._points.append((fraction, rate))
+            else:
+                f0, r0 = self._points[-1]
+                self._points[-1] = (f0, r0 * 0.6 + rate * 0.4)
+            self._peak = max(self._peak, rate)
+        self._fraction = max(self._fraction, fraction)
+        self._rate = rate
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.fillRect(r, QColor("#F8FAFC"))
+        # Finished share of the transfer
+        done = QRectF(r.left(), r.top(), r.width() * self._fraction, r.height())
+        p.fillRect(done, QColor(0, 119, 197, 26))
+        grid = QPen(QColor("#E2E8F0"))
+        grid.setWidthF(1.0)
+        p.setPen(grid)
+        for i in range(1, 10):
+            x = r.left() + r.width() * i / 10
+            p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+        for i in range(1, 4):
+            y = r.top() + r.height() * i / 4
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+
+        top = max(self._peak * 1.25, 1.0)
+        usable = r.height() - 22  # keep room for the speed caption
+
+        def _y(rate: float) -> float:
+            return r.bottom() - (rate / top) * usable
+
+        if self._points:
+            area = QPainterPath(QPointF(r.left(), r.bottom()))
+            line = QPainterPath()
+            for i, (f, rate) in enumerate(self._points):
+                pt = QPointF(r.left() + r.width() * f, _y(rate))
+                area.lineTo(pt)
+                if i == 0:
+                    line.moveTo(pt)
+                else:
+                    line.lineTo(pt)
+            last_x = r.left() + r.width() * self._points[-1][0]
+            area.lineTo(QPointF(last_x, r.bottom()))
+            area.closeSubpath()
+            p.fillPath(area, QColor(0, 119, 197, 70))
+            pen = QPen(QColor(_BLUE))
+            pen.setWidthF(1.8)
+            p.setPen(pen)
+            p.drawPath(line)
+
+        if self._rate > 0:
+            y = _y(self._rate)
+            dash = QPen(QColor(_INK))
+            dash.setStyle(Qt.DashLine)
+            dash.setWidthF(1.0)
+            p.setPen(dash)
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            caption = f"Speed: {_fmt_mb(self._rate)}/s"
+            font = QFont("Segoe UI", 9)
+            font.setBold(True)
+            p.setFont(font)
+            fm = p.fontMetrics()
+            tw = fm.horizontalAdvance(caption) + 12
+            box = QRectF(r.right() - tw - 6, max(r.top() + 2, y - fm.height() - 4), tw, fm.height() + 2)
+            p.fillRect(box, QColor(255, 255, 255, 220))
+            p.setPen(QColor(_INK))
+            p.drawText(box, Qt.AlignCenter, caption)
+
+        p.setPen(QColor("#CBD5E1"))
+        p.drawRect(r)
+        p.end()
+
+
+class _TransferView(QWidget):
+    """Explorer-style transfer panel: headline, % complete, graph, details."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._started = time.monotonic()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        self.headline = QLabel("")
+        self.headline.setWordWrap(True)
+        self.headline.setStyleSheet(
+            f"color:{_MUTED}; font-size:12px; font-family:'Segoe UI';"
+        )
+        lay.addWidget(self.headline)
+
+        self.percent = QLabel("0% complete")
+        self.percent.setStyleSheet(
+            f"color:{_INK}; font-size:22px; font-family:'Segoe UI Semilight','Segoe UI';"
+        )
+        lay.addWidget(self.percent)
+
+        self.graph = _SpeedGraph(self)
+        lay.addWidget(self.graph)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(4)
+        self._values: dict[str, QLabel] = {}
+        for row, key in enumerate(
+            ("Name", "Time remaining", "Items remaining", "Transferred", "Elapsed")
+        ):
+            k = QLabel(f"{key}:")
+            k.setStyleSheet(f"color:{_MUTED}; font-size:12px; font-family:'Segoe UI';")
+            v = QLabel("—")
+            v.setStyleSheet(f"color:{_INK}; font-size:12px; font-family:'Segoe UI';")
+            v.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            grid.addWidget(k, row, 0, Qt.AlignLeft | Qt.AlignTop)
+            grid.addWidget(v, row, 1)
+            self._values[key] = v
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+
+    def value(self, key: str) -> str:
+        return self._values[key].text()
+
+    def apply(self, snap: Any, *, verb: str, destination: str) -> None:
+        from tahmeed.services.chunked_transfer import elide_name, format_eta
+
+        total = max(0, int(snap.bytes_total))
+        done = max(0, min(int(snap.bytes_done), total or int(snap.bytes_done)))
+        fraction = (done / total) if total else (
+            snap.files_done / snap.files_total if snap.files_total else 0.0
+        )
+        items = f"{snap.files_total} item{'s' if snap.files_total != 1 else ''}"
+        where = f" to {destination}" if destination else ""
+        phase = str(snap.phase or "")
+        if phase == "finishing":
+            self.headline.setText(f"Saving {items}{where} on the server…")
+            self.percent.setText(f"Uploaded · saving ({_fmt_clock(snap.phase_seconds)})")
+        elif phase == "done":
+            self.headline.setText(f"{verb} {items}{where}")
+            self.percent.setText("Done")
+        else:
+            self.headline.setText(f"{verb} {items}{where}")
+            self.percent.setText(f"{int(fraction * 100)}% complete")
+
+        rate = float(snap.rate_bps or 0.0) if phase in ("uploading", "downloading") else 0.0
+        self.graph.push(fraction, rate)
+
+        waiting = (
+            phase == "uploading"
+            and getattr(snap, "awaiting_server", 0) > 0
+            and getattr(snap, "idle_seconds", 0.0) >= 2.0
+        )
+        name = elide_name(snap.current, 48) if snap.current else "—"
+        if waiting:
+            name = f"Waiting for the server to confirm… ({_fmt_clock(snap.idle_seconds)})"
+        self._values["Name"].setText(name)
+        if phase == "finishing":
+            eta = "Saving on the server"
+        elif phase == "done":
+            eta = "—"
+        else:
+            eta = format_eta(snap.eta_seconds).replace(" left", "") or "Calculating…"
+            eta = eta[:1].upper() + eta[1:]
+        self._values["Time remaining"].setText(eta)
+        left_files = max(0, snap.files_total - snap.files_done)
+        self._values["Items remaining"].setText(
+            f"{left_files} ({_fmt_mb(max(0, total - done))})"
+        )
+        moved = f"{_fmt_mb(done)} of {_fmt_mb(total)}"
+        if self.graph.peak > 0:
+            moved += f" · peak {_fmt_mb(self.graph.peak)}/s"
+        self._values["Transferred"].setText(moved)
+        self._values["Elapsed"].setText(_fmt_clock(time.monotonic() - self._started))
 
 
 class _BusyDialog(QDialog):
@@ -84,11 +302,33 @@ class _BusyDialog(QDialog):
         self._was_canceled = False
         self._maximum = 100
         self._value = 0
+        self._transfer: Optional[_TransferView] = None
+        self._root = root
+
+    def transfer_view(self) -> Optional[_TransferView]:
+        return self._transfer
+
+    def show_transfer(self, snap: Any, *, verb: str, destination: str) -> None:
+        """Switch to the Explorer-style transfer layout (first call) and update."""
+        if self._transfer is None:
+            self._transfer = _TransferView(self)
+            self._panel.hide()
+            self._root.insertWidget(0, self._transfer, 1)
+            self.setMinimumWidth(540)
+            self.resize(max(self.width(), 560), max(self.height(), 400))
+        self._transfer.apply(snap, verb=verb, destination=destination)
 
     def labelText(self) -> str:
+        if self._transfer is not None and not self._panel.isVisible():
+            return self._transfer.percent.text()
         return self._panel.display_text()
 
     def setLabelText(self, text: str) -> None:
+        if self._transfer is not None:
+            # Plain status after a transfer (e.g. "Cancelling…"): show it
+            # in the headline instead of swapping layouts back.
+            self._transfer.headline.setText(text.replace("\n", " · "))
+            return
         self._panel.set_message(text)
         self._fit_height()
 
@@ -290,21 +530,22 @@ class UploadBusy:
         self._dlg.setLabelText(message)
         self._pump()
 
-    def transfer_callback(self, *, verb: str = "Uploading", suffix: str = ""):
-        """``on_progress`` for chunked transfers: MB done · speed · time left."""
-        from tahmeed.services.chunked_transfer import (
-            format_transfer_progress,
-            progress_bar_values,
-        )
+    def transfer_callback(
+        self, *, verb: str = "Uploading", suffix: str = "", destination: str = ""
+    ):
+        """``on_progress`` for chunked transfers.
+
+        Drives the Windows-style transfer panel: % complete, live speed graph,
+        name / time remaining / items remaining / transferred. *destination*
+        (or the older *suffix*) is shown as "Uploading N items to …".
+        """
+        where = (destination or suffix or "").strip()
 
         def _on_progress(snap) -> None:
-            value, maximum = progress_bar_values(snap)
-            text = format_transfer_progress(snap, verb=verb)
-            self.update(
-                f"{text}\n{suffix}" if suffix else text,
-                value=value,
-                maximum=maximum,
-            )
+            if self.should_cancel():
+                return
+            self._dlg.show_transfer(snap, verb=verb, destination=where)
+            self._pump()
 
         return _on_progress
 
