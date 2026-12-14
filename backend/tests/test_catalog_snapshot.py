@@ -100,6 +100,7 @@ def _app():
         db=SimpleNamespace(
             categories=categories,
             payees=empty,
+            people=empty,
             trucks=empty,
             trailers=empty,
             motor_vehicles=empty,

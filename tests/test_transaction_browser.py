@@ -336,18 +336,29 @@ def test_smart_go_to_uses_register_day_and_row_description():
     from datetime import datetime
     from unittest.mock import patch
 
+    from bson import ObjectId
+
     browser = _smart_browser()
     jumped = []
-    browser.go_to_date.connect(lambda d, t="": jumped.append((d, t)))
-    browser._results_smart = [
-        _smart_tx(
-            date=datetime(2026, 2, 27),
-            import_primary_date=datetime(2026, 3, 1),
-        )
-    ]
+    # Smart rows jump via go_to_tx (day, term, tx id, view) so the dashboard
+    # can select the exact row and open parked rows on the Parked tab.
+    browser.go_to_tx.connect(lambda d, t, i, v: jumped.append((d, t, i, v)))
+    tx_id = ObjectId()
+    tx = _smart_tx(
+        date=datetime(2026, 2, 27),
+        import_primary_date=datetime(2026, 3, 1),
+    )
+    tx._id = tx_id
+    browser._results_smart = [tx]
     with patch.object(browser._smart_table, "currentRow", return_value=0):
         browser._on_go_to()
-    assert jumped == [(date(2026, 3, 1), "Diesel top-up")]
+    assert jumped == [(date(2026, 3, 1), "Diesel top-up", str(tx_id), "merged")]
+
+    jumped.clear()
+    tx.register_status = "parked"
+    with patch.object(browser._smart_table, "currentRow", return_value=0):
+        browser._on_go_to()
+    assert jumped == [(date(2026, 3, 1), "Diesel top-up", str(tx_id), "parked")]
 
 
 def test_advanced_loads_first_page_then_appends_on_scroll():

@@ -183,11 +183,11 @@ class _TrashModeBar(QWidget):
     def _apply(self) -> None:
         active = (
             f"QPushButton{{background:{_BLUE};color:#FFF;border:none;border-radius:5px;"
-            "font-size:12px;font-weight:600;font-family:'Segoe UI';padding:0 14px;}}"
+            "font-size:12px;font-weight:600;font-family:'Segoe UI';padding:0 14px;}"
         )
         inactive = (
             f"QPushButton{{background:{_WHITE};color:{_T1};border:1px solid {_BORDER};"
-            "border-radius:5px;font-size:12px;font-family:'Segoe UI';padding:0 14px;}}"
+            "border-radius:5px;font-size:12px;font-family:'Segoe UI';padding:0 14px;}"
             f"QPushButton:hover{{background:{_BG};}}"
         )
         for i, btn in enumerate(self._buttons):

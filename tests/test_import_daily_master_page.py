@@ -390,15 +390,19 @@ def test_push_skips_days_already_uploaded_elsewhere(qapp, tmp_path: Path, monkey
     groups = build_push_groups(session, widget._validation, [D1, D2])
     prior = {D1: [PriorUpload("classic", "MATUMIZI YA 01-10-26.xlsx", 2, D1, False)]}
 
-    from PySide6.QtWidgets import QMessageBox
+    from tahmeed.ui.dialogs import confirm_dialog
 
-    def click_skip(box):
-        box.button = next(b for b in box.buttons() if b.text() == "Skip Those Days")
-        box.clickedButton = lambda: box.button
-        return 0
+    # The clash prompt is the app's ask_choice dialog (not a QMessageBox);
+    # answer it with the "Skip Those Days" action instead of opening it.
+    offered: list[list[str]] = []
 
-    monkeypatch.setattr(QMessageBox, "exec", click_skip)
+    def click_skip(_parent, *, actions, **_kwargs):
+        offered.append([a.label for a in actions])
+        return next(a.id for a in actions if a.label == "Skip Those Days")
+
+    monkeypatch.setattr(confirm_dialog, "ask_choice", click_skip)
     kept = widget._confirm_push(groups, prior, "")
+    assert offered and "Skip Those Days" in offered[0]
     assert [g.batch_date for g in kept] == [D2]
 
 
@@ -559,9 +563,15 @@ def test_truck_dialog_field_suggests_and_tab_picks(qapp) -> None:
         on_apply=lambda *a: None,
     )
     dlg.show()
+    # The suggestion popup (which Tab accepts) only opens in the active,
+    # focused window; after earlier tests another window may be active.
+    dlg.activateWindow()
+    dlg._correct.setFocus()
+    QTest.qWaitForWindowActive(dlg)
     QTest.keyClicks(dlg._correct, "mc123")
     qapp.processEvents()
     assert dlg._correct._completer.completionModel().index(0, 0).data() == "MC 123 ABC"
+    assert dlg._correct._completer.popup().isVisible()
     QTest.keyClick(dlg._correct, Qt.Key_Tab)
     qapp.processEvents()
     assert dlg._correct.text() == "MC 123 ABC"

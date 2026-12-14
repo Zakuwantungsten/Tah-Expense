@@ -170,12 +170,12 @@ class DailyReimportDialog(QDialog):
         cont = buttons.addButton("Continue anyway", QDialogButtonBox.AcceptRole)
         cancel.setStyleSheet(
             f"QPushButton{{background:transparent;color:{_T1};border:1px solid {_BORDER};"
-            "border-radius:4px;padding:6px 14px;font-family:'Segoe UI';}}"
+            "border-radius:4px;padding:6px 14px;font-family:'Segoe UI';}"
             f"QPushButton:hover{{background:{_BG};}}"
         )
         cont.setStyleSheet(
             f"QPushButton{{background:{_BLUE};color:#FFF;border:none;border-radius:4px;"
-            "padding:6px 14px;font-weight:600;font-family:'Segoe UI';}}"
+            "padding:6px 14px;font-weight:600;font-family:'Segoe UI';}"
             "QPushButton:hover{background:#005EA3;}"
         )
         cancel.clicked.connect(self.reject)

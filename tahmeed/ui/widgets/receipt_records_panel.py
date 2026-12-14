@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDateEdit,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -44,6 +43,7 @@ from tahmeed.services.receipt_records_service import (
     list_destinations,
     list_all_record_files,
     list_record_months,
+    move_custom_folder,
     move_record_files,
     records_zip_stem,
     rename_custom_folder,
@@ -57,6 +57,8 @@ from tahmeed.ui.accountant.date_filters import (
 )
 from tahmeed.ui.async_utils import await_blocking, schedule_coro
 from tahmeed.ui.dialogs.confirm_dialog import ask_confirm
+from tahmeed.ui.widgets.feedback_bar import FeedbackBar
+from tahmeed.ui.widgets.hover_checks import install_hover_checks
 from tahmeed.ui.widgets.loading_overlay import hide_widget_loading, show_widget_loading
 from tahmeed.ui.widgets.popup_styles import apply_light_menu, with_light_popups
 from tahmeed.ui.widgets.receipt_file_viewer import open_receipt_viewer
@@ -74,6 +76,8 @@ _STRIPE = "#F1F5F9"
 _ROW_EVEN = "#FFFFFF"
 _ROW_H = 24
 _CUT_FADE = "#9CA3AF"
+# Files per Trash / re-file request (keeps each request short).
+_TRASH_BATCH = 100
 
 _PAGE_SS = f"QWidget {{ background: {_BG}; }}"
 _TABLE_SS = with_light_popups(f"""
@@ -450,7 +454,17 @@ class ReceiptRecordsPanel(QWidget):
             lambda: schedule_coro(self._download_pack()),
         )
         self._cmd.add_button(
-            "delete", "mdi.trash-can-outline", "Delete / Move to Trash",
+            "refile", "mdi.calendar-edit", "Change filing month… (fix a wrong File as date)",
+            lambda: schedule_coro(self._refile_selected()),
+        )
+        self._cmd.add_button(
+            "moveto", "mdi.folder-move-outline",
+            "Move to… (relocate highlighted folders / files to another folder)",
+            lambda: schedule_coro(self._move_selected()),
+        )
+        self._cmd.add_button(
+            "delete", "mdi.trash-can-outline",
+            "Move highlighted files / months / subfolders to Trash (Del)",
             lambda: schedule_coro(self._toolbar_delete()),
             color="#B91C1C",
         )
@@ -602,10 +616,23 @@ class ReceiptRecordsPanel(QWidget):
         self._table.setColumnWidth(5, 140)
         self._table.setColumnWidth(6, 72)
         self._table.cellDoubleClicked.connect(self._on_content_double_clicked)
+        # Windows 11 style: tick boxes appear on hover → bulk select by mouse.
+        self._hover_checks = install_hover_checks(self._table)
+        QShortcut(
+            QKeySequence(Qt.Key_Delete),
+            self._table,
+            activated=lambda: schedule_coro(self._toolbar_delete()),
+        )
+        lay.addWidget(self._build_banner())
         lay.addWidget(self._table, 1)
         self._sync_upload_enabled()
         self._sync_custom_actions()
         return pane
+
+    def _build_banner(self) -> FeedbackBar:
+        """Result bar after Trash / re-file / move, with Undo."""
+        self._banner = FeedbackBar(self)
+        return self._banner
 
     # ── Kind / destination selection ──────────────────────────────────────
 
@@ -1152,7 +1179,7 @@ class ReceiptRecordsPanel(QWidget):
         zip_act.setIcon(qta.icon("mdi.zip-box-outline", color=_TEXT))
         zip_act.setEnabled(True)
 
-        new_act = sub_act = rename_act = delete_act = None
+        new_act = sub_act = rename_act = delete_act = move_act = refile_act = None
         if is_custom_root or is_custom_folder:
             menu.addSeparator()
             new_act = menu.addAction("New folder…")
@@ -1162,8 +1189,16 @@ class ReceiptRecordsPanel(QWidget):
             sub_act.setEnabled(is_custom_folder or has_custom_sel)
             menu.addSeparator()
             rename_act = menu.addAction("Rename…")
+            rename_act.setIcon(qta.icon("mdi.rename-box", color=_TEXT))
             rename_act.setEnabled(is_custom_folder)
-            delete_act = menu.addAction("Delete…")
+            move_act = menu.addAction("Move to…")
+            move_act.setIcon(qta.icon("mdi.folder-move-outline", color=_TEXT))
+            move_act.setEnabled(is_custom_folder)
+            refile_act = menu.addAction("Change filing month…")
+            refile_act.setIcon(qta.icon("mdi.calendar-edit", color=_TEXT))
+            refile_act.setEnabled(is_custom_folder)
+            menu.addSeparator()
+            delete_act = menu.addAction("Move to Trash…")
             delete_act.setIcon(qta.icon("mdi.delete-outline", color=_TEXT))
             delete_act.setEnabled(is_custom_folder)
 
@@ -1186,6 +1221,10 @@ class ReceiptRecordsPanel(QWidget):
             schedule_coro(self._rename_custom())
         elif delete_act is not None and chosen == delete_act:
             schedule_coro(self._delete_custom())
+        elif move_act is not None and chosen == move_act:
+            schedule_coro(self._move_tree_folder())
+        elif refile_act is not None and chosen == refile_act:
+            schedule_coro(self._refile_folders([dict(self._selected or {})]))
 
     def _table_context_menu(self, pos) -> None:
         index = self._table.indexAt(pos)
@@ -1208,7 +1247,10 @@ class ReceiptRecordsPanel(QWidget):
             sub_act.setEnabled(bool(self._selected and self._selected.get("id")))
             rename_act = menu.addAction("Rename…")
             rename_act.setEnabled(bool(self._selected and self._selected.get("id")))
-            del_folder_act = menu.addAction("Delete folder…")
+            # Explicit: this deletes the folder you are IN, not the highlight.
+            del_folder_act = menu.addAction(
+                f"Delete this whole folder “{self._current_folder_name()}”…"
+            )
             del_folder_act.setEnabled(bool(self._selected and self._selected.get("id")))
             menu.addSeparator()
         else:
@@ -1220,6 +1262,10 @@ class ReceiptRecordsPanel(QWidget):
         paste_act = menu.addAction("Paste")
         paste_act.setIcon(qta.icon("mdi.content-paste", color=_TEXT))
         menu.addSeparator()
+        move_act = menu.addAction("Move to…")
+        move_act.setIcon(qta.icon("mdi.folder-move-outline", color=_TEXT))
+        refile_act = menu.addAction("Change filing month…")
+        refile_act.setIcon(qta.icon("mdi.calendar-edit", color=_TEXT))
         trash_act = menu.addAction("Move to Trash")
         trash_act.setIcon(qta.icon("mdi.delete-outline", color=_TEXT))
         folder_rows = [r for r in rows if r.get("_row_kind") == "folder"]
@@ -1234,7 +1280,10 @@ class ReceiptRecordsPanel(QWidget):
         cut_act.setEnabled(bool(file_rows))
         copy_act.setEnabled(bool(file_rows))
         paste_act.setEnabled(bool(self._clip and self._clip.get("files")))
-        trash_act.setEnabled(bool(file_rows))
+        trash_act.setEnabled(bool(rows))
+        custom_folders = self._kind == "custom" and bool(folder_rows)
+        refile_act.setEnabled(bool(file_rows or month_rows or year_rows or custom_folders))
+        move_act.setEnabled(bool(file_rows or month_rows or year_rows or custom_folders))
         chosen = menu.exec(self._table.viewport().mapToGlobal(pos))
         if chosen == open_act:
             if folder_rows:
@@ -1270,7 +1319,11 @@ class ReceiptRecordsPanel(QWidget):
         elif chosen == paste_act:
             schedule_coro(self._clip_paste())
         elif chosen == trash_act:
-            schedule_coro(self._trash_selected_files())
+            schedule_coro(self._delete_rows(rows))
+        elif chosen == refile_act:
+            schedule_coro(self._refile_selected())
+        elif chosen == move_act:
+            schedule_coro(self._move_selected(rows))
 
     def _selected_content_rows(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -1286,34 +1339,705 @@ class ReceiptRecordsPanel(QWidget):
             rows.append(data)
         return rows
 
-    async def _trash_selected_files(self) -> None:
-        ids = [
-            str(r.get("id") or "").strip()
-            for r in self._selected_content_rows()
-            if r.get("_row_kind") not in {"folder", "year", "month"} and r.get("id")
-        ]
-        if not ids:
+    # ── Delete / Trash: acts on what is highlighted, never the open folder ──
+
+    async def _expand_rows(
+        self, rows: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+        """Highlighted rows → (files, subfolders, human summary lines).
+
+        Month / year rows expand to every file filed there (all pages).
+        """
+        files: dict[str, dict[str, Any]] = {}
+        folders: list[dict[str, Any]] = []
+        lines: list[str] = []
+        scope = self._scope_filters()
+        loose = 0
+        for row in rows:
+            kind = row.get("_row_kind")
+            if kind == "file":
+                fid = str(row.get("id") or "")
+                if fid and fid not in files:
+                    files[fid] = next(
+                        (f for f in self._files if str(f.get("id") or "") == fid),
+                        {"id": fid},
+                    )
+                    loose += 1
+            elif kind in ("month", "year"):
+                key = str(row.get("month_key") or row.get("year_key") or "")
+                if kind == "month":
+                    bounds = _month_date_bounds(key)
+                    label = (
+                        _month_folder_label(key) if key != "unknown" else "Unknown month"
+                    )
+                else:
+                    bounds = _year_date_bounds(key)
+                    label = _year_label(key)
+                if bounds:
+                    got = await list_all_record_files(
+                        date_from=bounds[0], date_to=bounds[1], **scope
+                    )
+                else:
+                    got = [
+                        r for r in await list_all_record_files(**scope)
+                        if not _file_month_key(r)
+                    ]
+                for f in got:
+                    files.setdefault(str(f.get("id") or ""), f)
+                lines.append(f"{label} — {len(got)} file(s)")
+            elif kind == "folder":
+                folder = dict(row.get("folder") or {})
+                if folder.get("id"):
+                    folders.append(folder)
+                    lines.append(
+                        f"Folder “{folder.get('label') or folder.get('display_label')}” "
+                        f"and everything in it — {int(folder.get('file_count') or 0)} file(s)"
+                    )
+        if loose:
+            lines.insert(0, f"{loose} selected file(s)")
+        files.pop("", None)
+        return list(files.values()), folders, lines
+
+    async def _toolbar_delete(self) -> None:
+        rows = self._selected_content_rows()
+        if not rows:
             QMessageBox.information(
-                self, "Records", "Select file(s) to move to Trash."
+                self,
+                "Move to Trash",
+                "Highlight the files, month, year or subfolder you want to delete "
+                "first (tick their boxes for several).\n\nTo delete the whole "
+                f"“{self._current_folder_name()}” folder, right-click it in the "
+                "folder tree on the left → Delete folder…",
             )
             return
+        await self._delete_rows(rows)
+
+    async def _delete_rows(self, rows: list[dict[str, Any]]) -> None:
+        show_widget_loading(self._table, "Counting…")
+        try:
+            files, folders, lines = await self._expand_rows(rows)
+        except Exception as exc:
+            QMessageBox.critical(self, "Move to Trash", f"Could not list files:\n{exc}")
+            return
+        finally:
+            hide_widget_loading(self._table)
+        if not files and not folders:
+            QMessageBox.information(self, "Move to Trash", "Nothing to delete there.")
+            return
+        here = self._current_folder_name() if self._selected else ""
+        body = "\n".join(f"• {line}" for line in lines)
+        if here:
+            body += f"\n\n“{here}” itself stays."
+        body += " Everything can be restored from Paperwork → Trash."
+        n_files = len(files) + sum(int(f.get("file_count") or 0) for f in folders)
         if not ask_confirm(
             self,
             title="Move to Trash",
-            heading=f"Move {len(ids)} file(s) to Trash?",
-            body="Open Paperwork → Trash to restore or permanently delete.",
+            heading=f"Move {n_files} file(s) to Trash?",
+            body=body,
             accept_label="Move to Trash",
             destructive=True,
         ):
             return
-        try:
-            result = await trash_receipt_files(ids)
-            self._status.setText(
-                f"Moved {int(result.get('trashed') or 0)} file(s) to Trash"
+        await self._run_trash(files=files, folders=folders, source=here or "Records")
+
+    async def _run_trash(
+        self,
+        *,
+        files: list[dict[str, Any]],
+        folders: list[dict[str, Any]],
+        source: str,
+        leave_folder: bool = False,
+    ) -> None:
+        """Trash files + cascade-delete folders with the transfer window, then
+        offer Undo."""
+        from tahmeed.services.chunked_transfer import TransferProgress
+
+        total_files = len(files) + sum(int(f.get("file_count") or 0) for f in folders)
+        total_bytes = sum(int(f.get("size") or 0) for f in files) + sum(
+            int(f.get("total_size") or 0) for f in folders
+        )
+        trashed_ids: list[str] = []
+        folder_ids: list[str] = []
+        error: Exception | None = None
+        with UploadBusy(self, "Moving to Trash…", title="Move to Trash") as busy:
+            progress = TransferProgress(
+                bytes_total=total_bytes,
+                files_total=max(1, total_files),
+                on_progress=busy.transfer_callback(
+                    verb="Moving to Trash", destination=f"Trash (from {source})"
+                ),
             )
-            await self.refresh()
+            progress.emit(force=True)
+            try:
+                for start in range(0, len(files), _TRASH_BATCH):
+                    batch = files[start : start + _TRASH_BATCH]
+                    ids = [str(f.get("id") or "") for f in batch]
+                    await trash_receipt_files(ids)
+                    trashed_ids.extend(ids)
+                    progress.add_bytes(
+                        sum(int(f.get("size") or 0) for f in batch),
+                        current=str(batch[-1].get("original_filename") or ""),
+                    )
+                    for f in batch:
+                        progress.file_finished(str(f.get("original_filename") or ""))
+                for folder in folders:
+                    label = str(folder.get("label") or folder.get("display_label") or "")
+                    progress.set_phase("uploading", current=f"Folder {label}")
+                    await delete_custom_folder(str(folder["id"]), cascade=True)
+                    folder_ids.append(str(folder["id"]))
+                    progress.add_bytes(int(folder.get("total_size") or 0), current=label)
+                    for _ in range(int(folder.get("file_count") or 0)):
+                        progress.file_finished(label)
+                progress.set_phase("done")
+            except Exception as exc:  # keep what already went to Trash undoable
+                error = exc
+        if leave_folder:
+            self._selected = None
+        await self.refresh()
+        done = len(trashed_ids) + sum(
+            int(f.get("file_count") or 0) for f in folders if str(f["id"]) in folder_ids
+        )
+        if error is not None:
+            QMessageBox.warning(
+                self,
+                "Move to Trash",
+                f"Stopped after {done} of {total_files} file(s):\n{error}\n\n"
+                "What was already moved can be restored with Undo or from Trash.",
+            )
+        if trashed_ids or folder_ids:
+            what = f"Moved {done} file(s)"
+            if folder_ids:
+                what += f" and {len(folder_ids)} folder(s)"
+            self._show_banner(
+                f"{what} to Trash.",
+                undo=lambda: schedule_coro(self._undo_trash(trashed_ids, folder_ids)),
+            )
+
+    async def _undo_trash(self, file_ids: list[str], folder_ids: list[str]) -> None:
+        from tahmeed.services.receipt_storage_service import (
+            restore_receipt_trash,
+            restore_receipt_trash_folder,
+        )
+
+        self._hide_banner()
+        restored = 0
+        try:
+            with UploadBusy(self, "Restoring from Trash…", title="Undo"):
+                for start in range(0, len(file_ids), _TRASH_BATCH):
+                    res = await restore_receipt_trash(file_ids[start : start + _TRASH_BATCH])
+                    restored += int(res.get("restored") or 0)
+                for fid in folder_ids:
+                    res = await restore_receipt_trash_folder(fid)
+                    restored += int(res.get("restored") or 0)
         except Exception as exc:
-            QMessageBox.critical(self, "Trash failed", str(exc))
+            QMessageBox.warning(self, "Undo", f"Could not restore everything:\n{exc}")
+        await self.refresh()
+        self._show_banner(f"Restored {restored} file(s) from Trash.")
+
+    # ── Change filing month (fix a wrong "File as" date) ───────────────────
+
+    def _ask_filing_date(self, count: int, lines: list[str], current: QDate) -> QDate | None:
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Change filing month")
+        dlg.setStyleSheet(f"QDialog{{background:{_CARD};}} QLabel{{color:{_TEXT};}}")
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(10)
+        head = QLabel(f"Re-file {count} file(s) under another month")
+        head.setStyleSheet("font-size:14px; font-weight:600; font-family:'Segoe UI';")
+        lay.addWidget(head)
+        if lines:
+            info = QLabel("\n".join(f"• {line}" for line in lines))
+            info.setStyleSheet(f"color:{_MUTED}; font-size:12px; font-family:'Segoe UI';")
+            lay.addWidget(info)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("New “File as” date:"))
+        picker = QDateEdit(current)
+        picker.setCalendarPopup(True)
+        picker.setDisplayFormat("yyyy-MM-dd")
+        style_calendar_popup(picker)
+        row.addWidget(picker, 1)
+        lay.addLayout(row)
+        hint = QLabel("They move to …/YYYY/MM of this date, in the same folder.")
+        hint.setStyleSheet(f"color:{_MUTED}; font-size:11px; font-family:'Segoe UI';")
+        lay.addWidget(hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Re-file")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        dlg.resize(420, dlg.sizeHint().height())
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return picker.date()
+
+    async def _refile_selected(self) -> None:
+        picked = self._selected_content_rows()
+        rows = [r for r in picked if r.get("_row_kind") in ("file", "month", "year")]
+        folders = [
+            dict(r.get("folder") or {})
+            for r in picked
+            if r.get("_row_kind") == "folder"
+            and self._kind == "custom"
+            and (r.get("folder") or {}).get("id")
+        ]
+        if not rows and not folders:
+            QMessageBox.information(
+                self,
+                "Change filing month",
+                "Highlight the files (or a month folder) that were filed under the "
+                "wrong month, then choose Change filing month.",
+            )
+            return
+        show_widget_loading(self._table, "Counting…")
+        try:
+            files, _folders, lines = await self._expand_rows(rows)
+            extra, extra_lines = await self._files_in_folders(folders)
+        except Exception as exc:
+            QMessageBox.critical(self, "Change filing month", f"Could not list files:\n{exc}")
+            return
+        finally:
+            hide_widget_loading(self._table)
+        seen = {str(f.get("id")) for f in files}
+        files += [f for f in extra if str(f.get("id")) not in seen]
+        await self._refile_files(files, lines + extra_lines)
+
+    async def _files_in_folders(
+        self, folders: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        files: list[dict[str, Any]] = []
+        lines: list[str] = []
+        for f in folders:
+            got = await list_all_record_files(
+                kind="custom", folder_id=str(f.get("id")), include_subfolders=True
+            )
+            files.extend(got)
+            lines.append(
+                f"Folder “{f.get('label')}” and its subfolders — {len(got)} file(s)"
+            )
+        return files, lines
+
+    async def _refile_folders(self, folders: list[dict[str, Any]]) -> None:
+        folders = [f for f in folders if f.get("id")]
+        if not folders or self._kind != "custom":
+            return
+        show_widget_loading(self._table, "Counting…")
+        try:
+            files, lines = await self._files_in_folders(folders)
+        except Exception as exc:
+            QMessageBox.critical(self, "Change filing month", f"Could not list files:\n{exc}")
+            return
+        finally:
+            hide_widget_loading(self._table)
+        await self._refile_files(files, lines)
+
+    async def _refile_files(self, files: list[dict[str, Any]], lines: list[str]) -> None:
+        if not files:
+            QMessageBox.information(
+                self, "Change filing month", "There are no files there to re-file."
+            )
+            return
+        first = str((files[0].get("record") or {}).get("file_date") or "")
+        current = QDate.fromString(first[:10], "yyyy-MM-dd")
+        if not current.isValid():
+            current = self._file_as.date()
+        new_date = self._ask_filing_date(len(files), lines, current)
+        if new_date is None:
+            return
+        iso = new_date.toString("yyyy-MM-dd")
+        moved = await self._run_refile(files, iso)
+        if not moved:
+            return
+        originals = [
+            (f, str((f.get("record") or {}).get("file_date") or "")[:10]
+             or str(f.get("uploaded_at") or "")[:10])
+            for f in moved
+        ]
+        self._show_banner(
+            f"Re-filed {len(moved)} file(s) under "
+            f"{_month_folder_label(iso[:7])}.",
+            undo=lambda: schedule_coro(self._undo_refile(originals)),
+        )
+
+    async def _run_refile(
+        self, files: list[dict[str, Any]], iso: str, *, verb: str = "Re-filing"
+    ) -> list[dict[str, Any]]:
+        from tahmeed.services.chunked_transfer import TransferProgress
+
+        groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for f in files:
+            rec = f.get("record") or {}
+            key = (
+                str(rec.get("kind") or self._kind),
+                str(rec.get("folder_id") or ""),
+                str(rec.get("ref_key") or ""),
+            )
+            groups.setdefault(key, []).append(f)
+        moved: list[dict[str, Any]] = []
+        error: Exception | None = None
+        where = f"{self._current_folder_name()} › {iso[:4]} › {iso[5:7]}"
+        with UploadBusy(self, f"{verb}…", title="Change filing month") as busy:
+            progress = TransferProgress(
+                bytes_total=sum(int(f.get("size") or 0) for f in files),
+                files_total=len(files),
+                on_progress=busy.transfer_callback(verb=verb, destination=where),
+            )
+            progress.emit(force=True)
+            try:
+                for (kind, folder_id, ref_key), group in groups.items():
+                    for start in range(0, len(group), _TRASH_BATCH):
+                        batch = group[start : start + _TRASH_BATCH]
+                        await move_record_files(
+                            [str(f.get("id")) for f in batch],
+                            kind=kind,
+                            ref_key="" if folder_id else ref_key,
+                            folder_id=folder_id,
+                            file_date=iso,
+                        )
+                        moved.extend(batch)
+                        progress.add_bytes(
+                            sum(int(f.get("size") or 0) for f in batch),
+                            current=str(batch[-1].get("original_filename") or ""),
+                        )
+                        for f in batch:
+                            progress.file_finished(str(f.get("original_filename") or ""))
+                progress.set_phase("done")
+            except Exception as exc:
+                error = exc
+        await self.refresh()
+        if error is not None:
+            QMessageBox.warning(
+                self,
+                "Change filing month",
+                f"Re-filed {len(moved)} of {len(files)} file(s), then stopped:\n{error}",
+            )
+        return moved
+
+    async def _undo_refile(self, originals: list[tuple[dict[str, Any], str]]) -> None:
+        self._hide_banner()
+        by_date: dict[str, list[dict[str, Any]]] = {}
+        for f, day in originals:
+            if day:
+                by_date.setdefault(day, []).append(f)
+        n = 0
+        for day, group in by_date.items():
+            n += len(await self._run_refile(group, day, verb="Undoing"))
+        self._show_banner(f"Put {n} file(s) back under their original month.")
+
+    # ── Move to… (relocate folders / files, like Explorer's "Move to") ────
+
+    def _custom_descendants(self, folder_ids: set[str]) -> set[str]:
+        """*folder_ids* plus every custom folder beneath them."""
+        children: dict[str, list[str]] = {}
+        for row in self._destinations.get("custom") or []:
+            pid = str(row.get("parent_id") or "")
+            children.setdefault(pid, []).append(str(row.get("id") or ""))
+        out: set[str] = set()
+        stack = [f for f in folder_ids if f]
+        while stack:
+            fid = stack.pop()
+            if fid in out:
+                continue
+            out.add(fid)
+            stack.extend(children.get(fid, []))
+        return out
+
+    def _custom_path_label(self, folder_id: str) -> str:
+        by_id = {
+            str(r.get("id") or ""): r for r in self._destinations.get("custom") or []
+        }
+        parts: list[str] = []
+        cur = by_id.get(folder_id)
+        guard = 0
+        while cur is not None and guard < 16:
+            guard += 1
+            parts.append(str(cur.get("label") or cur.get("ref_key") or "Untitled"))
+            cur = by_id.get(str(cur.get("parent_id") or ""))
+        return " › ".join(["Custom", *reversed(parts)])
+
+    def _ask_move_target(
+        self,
+        *,
+        heading: str,
+        lines: list[str],
+        exclude: set[str],
+        allow_top: bool,
+        current_parent: str | None = None,
+    ) -> str | None:
+        """Folder picker. Returns the target custom folder id ('' = top level)."""
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Move to")
+        dlg.setStyleSheet(f"QDialog{{background:{_CARD};}} QLabel{{color:{_TEXT};}}")
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(8)
+        head = QLabel(heading)
+        head.setStyleSheet("font-size:14px; font-weight:600; font-family:'Segoe UI';")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        if lines:
+            info = QLabel("\n".join(f"• {line}" for line in lines[:8]))
+            info.setStyleSheet(f"color:{_MUTED}; font-size:12px; font-family:'Segoe UI';")
+            info.setWordWrap(True)
+            lay.addWidget(info)
+        lay.addWidget(QLabel("Choose the destination folder:"))
+        tree = QTreeWidget()
+        tree.setHeaderHidden(True)
+        tree.setMinimumHeight(280)
+        folder_icon = qta.icon("mdi.folder", color="#E8B84A")
+        top = QTreeWidgetItem(["Custom (top level)"])
+        top.setIcon(0, qta.icon("mdi.folder-star-outline", color=_TEXT))
+        top.setData(0, Qt.UserRole, "")
+        if not allow_top:
+            top.setFlags(top.flags() & ~Qt.ItemIsSelectable)
+        tree.addTopLevelItem(top)
+        rows = list(self._destinations.get("custom") or [])
+        known = {str(r.get("id") or "") for r in rows}
+        nodes: dict[str, QTreeWidgetItem] = {}
+        pending = [r for r in rows if r.get("id")]
+        for _ in range(len(pending) + 2):
+            if not pending:
+                break
+            nxt = []
+            for row in pending:
+                fid = str(row["id"])
+                pid = str(row.get("parent_id") or "")
+                if pid and pid in known and pid not in nodes:
+                    nxt.append(row)
+                    continue
+                node = QTreeWidgetItem(
+                    [str(row.get("label") or row.get("ref_key") or "Untitled")]
+                )
+                node.setIcon(0, folder_icon)
+                node.setData(0, Qt.UserRole, fid)
+                if fid in exclude:
+                    node.setDisabled(True)
+                    node.setToolTip(0, "Can't move a folder into itself.")
+                (nodes.get(pid) or top).addChild(node)
+                nodes[fid] = node
+            if len(nxt) == len(pending):
+                break
+            pending = nxt
+        tree.expandItem(top)
+        lay.addWidget(tree, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        ok = buttons.button(QDialogButtonBox.Ok)
+        ok.setText("Move here")
+        ok.setEnabled(False)
+
+        def _sync() -> None:
+            item = tree.currentItem()
+            target = None if item is None else str(item.data(0, Qt.UserRole) or "")
+            valid = (
+                item is not None
+                and not item.isDisabled()
+                and (bool(target) or allow_top)
+                and (current_parent is None or target != current_parent)
+            )
+            ok.setEnabled(bool(valid))
+
+        tree.currentItemChanged.connect(lambda *_: _sync())
+        tree.itemDoubleClicked.connect(
+            lambda *_: dlg.accept() if ok.isEnabled() else None
+        )
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        dlg.resize(440, 520)
+        if dlg.exec() != QDialog.Accepted or not ok.isEnabled():
+            return None
+        item = tree.currentItem()
+        return None if item is None else str(item.data(0, Qt.UserRole) or "")
+
+    async def _move_selected(self, rows: list[dict[str, Any]] | None = None) -> None:
+        """Move highlighted folders / files / months to another custom folder."""
+        rows = list(rows if rows is not None else self._selected_content_rows())
+        folder_rows = [r for r in rows if r.get("_row_kind") == "folder"]
+        folders = [
+            dict(r.get("folder") or {})
+            for r in folder_rows
+            if (r.get("folder") or {}).get("id") and self._kind == "custom"
+        ]
+        file_like = [r for r in rows if r.get("_row_kind") in ("file", "month", "year")]
+        if not folders and not file_like:
+            QMessageBox.information(
+                self,
+                "Move to",
+                "Highlight the folders or files you want to move first.",
+            )
+            return
+        files: list[dict[str, Any]] = []
+        lines: list[str] = []
+        if file_like:
+            show_widget_loading(self._table, "Counting…")
+            try:
+                files, _f, lines = await self._expand_rows(file_like)
+            finally:
+                hide_widget_loading(self._table)
+        for f in folders:
+            lines.append(
+                f"Folder “{f.get('label')}” and everything in it — "
+                f"{int(f.get('file_count') or 0)} file(s)"
+            )
+        await self._move_to(folders=folders, files=files, lines=lines)
+
+    async def _move_tree_folder(self) -> None:
+        """Navigation tree → Move to… for the folder you are in."""
+        sel = dict(self._selected or {})
+        if self._kind != "custom" or not sel.get("id"):
+            return
+        await self._move_to(
+            folders=[sel],
+            files=[],
+            lines=[f"Folder “{sel.get('label')}” and everything in it"],
+        )
+
+    async def _move_to(
+        self,
+        *,
+        folders: list[dict[str, Any]],
+        files: list[dict[str, Any]],
+        lines: list[str],
+    ) -> None:
+        moving_ids = {str(f.get("id")) for f in folders}
+        exclude = self._custom_descendants(moving_ids)
+        only_folder_parent = (
+            str(folders[0].get("parent_id") or "")
+            if len(folders) == 1 and not files
+            else None
+        )
+        n = len(folders) + len(files)
+        target = self._ask_move_target(
+            heading=f"Move {n} item(s) to another folder",
+            lines=lines,
+            exclude=exclude,
+            # Files must live in a folder; folders may go to the top level.
+            allow_top=not files,
+            current_parent=only_folder_parent,
+        )
+        if target is None:
+            return
+        where = self._custom_path_label(target) if target else "Custom"
+        undo_folders: list[tuple[str, str]] = []
+        moved_files: list[dict[str, Any]] = []
+        errors: list[str] = []
+        total_bytes = sum(int(f.get("size") or 0) for f in files) + sum(
+            int(f.get("total_size") or 0) for f in folders
+        )
+        total_files = len(files) + sum(int(f.get("file_count") or 0) for f in folders)
+        from tahmeed.services.chunked_transfer import TransferProgress
+
+        with UploadBusy(self, "Moving…", title="Move to") as busy:
+            progress = TransferProgress(
+                bytes_total=total_bytes,
+                files_total=max(1, total_files),
+                on_progress=busy.transfer_callback(verb="Moving", destination=where),
+            )
+            progress.emit(force=True)
+            for f in folders:
+                label = str(f.get("label") or "")
+                progress.set_phase("uploading", current=f"Folder {label}")
+                try:
+                    await move_custom_folder(str(f.get("id")), target)
+                    undo_folders.append((str(f.get("id")), str(f.get("parent_id") or "")))
+                except Exception as exc:
+                    errors.append(f"{label}: {exc}")
+                    continue
+                progress.add_bytes(int(f.get("total_size") or 0), current=label)
+                for _ in range(int(f.get("file_count") or 0)):
+                    progress.file_finished(label)
+            for start in range(0, len(files), _TRASH_BATCH):
+                batch = files[start : start + _TRASH_BATCH]
+                try:
+                    await move_record_files(
+                        [str(f.get("id")) for f in batch],
+                        kind="custom",
+                        folder_id=target,
+                    )
+                except Exception as exc:
+                    errors.append(str(exc))
+                    break
+                moved_files.extend(batch)
+                progress.add_bytes(
+                    sum(int(f.get("size") or 0) for f in batch),
+                    current=str(batch[-1].get("original_filename") or ""),
+                )
+                for f in batch:
+                    progress.file_finished(str(f.get("original_filename") or ""))
+            progress.set_phase("done")
+        await self.refresh()
+        if errors:
+            QMessageBox.warning(
+                self, "Move to", "Some items could not be moved:\n" + "\n".join(errors[:6])
+            )
+        done = len(undo_folders) + len(moved_files)
+        if not done:
+            return
+        parts = []
+        if undo_folders:
+            parts.append(f"{len(undo_folders)} folder(s)")
+        if moved_files:
+            parts.append(f"{len(moved_files)} file(s)")
+        self._show_banner(
+            f"Moved {' and '.join(parts)} → {where}.",
+            undo=lambda: schedule_coro(self._undo_move(undo_folders, moved_files)),
+        )
+
+    async def _undo_move(
+        self, folders: list[tuple[str, str]], files: list[dict[str, Any]]
+    ) -> None:
+        self._hide_banner()
+        errors: list[str] = []
+        with UploadBusy(self, "Undoing move…", title="Move to"):
+            for fid, parent in folders:
+                try:
+                    await move_custom_folder(fid, parent)
+                except Exception as exc:
+                    errors.append(str(exc))
+            groups: dict[tuple[str, str, str], list[str]] = {}
+            for f in files:
+                rec = f.get("record") or {}
+                key = (
+                    str(rec.get("kind") or "custom"),
+                    str(rec.get("folder_id") or ""),
+                    str(rec.get("ref_key") or ""),
+                )
+                groups.setdefault(key, []).append(str(f.get("id")))
+            for (kind, folder_id, ref_key), ids in groups.items():
+                try:
+                    await move_record_files(
+                        ids,
+                        kind=kind,
+                        ref_key="" if folder_id else ref_key,
+                        folder_id=folder_id,
+                    )
+                except Exception as exc:
+                    errors.append(str(exc))
+        await self.refresh()
+        if errors:
+            QMessageBox.warning(self, "Undo move", "\n".join(errors[:6]))
+        else:
+            self._show_banner("Move undone — everything is back where it was.")
+
+    # ── Feedback banner (Undo) ────────────────────────────────────────────
+
+    def _show_banner(self, text: str, *, undo=None, tone: str = "ok") -> None:
+        self._status.setText(text)
+        if hasattr(self, "_banner"):
+            self._banner.show_message(text, action=undo, tone=tone)
+
+    def _hide_banner(self) -> None:
+        if hasattr(self, "_banner"):
+            self._banner.dismiss()
+
+    def _on_banner_undo(self) -> None:
+        if hasattr(self, "_banner"):
+            self._banner._on_action()
 
     # ── Data load ─────────────────────────────────────────────────────────
 
@@ -1332,9 +2056,18 @@ class ReceiptRecordsPanel(QWidget):
             }
             # Preserve selection by id/ref_key when possible
             prev = dict(self._selected) if self._selected else None
+            # Stay in the open year / month (Explorer keeps your place after a
+            # delete, upload or refresh) instead of jumping back to the folder.
+            loc = (self._year_key, self._month_key)
             self._populate_dest_tree()
             if prev:
-                self._reselect(prev)
+                self._pending_history_loc = loc
+                try:
+                    self._reselect(prev)
+                finally:
+                    self._pending_history_loc = None
+                if self._selected:
+                    self._year_key, self._month_key = loc
             await self._load_files(show_overlay=False)
             self._status.setText(
                 f"Custom {len(self._destinations['custom'])} · "
@@ -1912,40 +2645,40 @@ class ReceiptRecordsPanel(QWidget):
         self._status.setText(f"Renamed to “{folder.get('label')}”")
 
     async def _delete_custom(self) -> None:
+        """Delete the folder you are IN (folder tree → Delete folder…)."""
         if not self._selected or not self._selected.get("id"):
             return
-        name = str(
-            self._selected.get("display_label")
-            or self._selected.get("label")
-            or "this folder"
-        )
+        folder = dict(self._selected)
+        name = str(folder.get("display_label") or folder.get("label") or "this folder")
+        fid = str(folder["id"])
+        live = {str(r.get("id")): r for r in self._destinations.get("custom") or []}
+        subtree = [fid]
+        for row in live.values():  # parents come before children
+            if str(row.get("parent_id") or "") in subtree:
+                subtree.append(str(row.get("id")))
+        n_files = sum(int((live.get(k) or {}).get("file_count") or 0) for k in subtree)
+        size = sum(int((live.get(k) or {}).get("total_size") or 0) for k in subtree)
+        subs = len(subtree) - 1
+        detail = f"{n_files} file(s)" + (f" and {subs} subfolder(s)" if subs else "")
         if not ask_confirm(
             self,
-            title="Delete custom folder",
-            heading=f"Delete “{name}”?",
+            title="Delete whole folder",
+            heading=f"Delete the whole folder “{name}”?",
             body=(
-                "Files in this folder (and subfolders) move to Trash and can be "
-                "restored from Paperwork → Trash. The folder is then removed."
+                f"This removes the folder itself with everything in it: {detail}.\n\n"
+                "To remove only some files or one month, cancel, open the folder, "
+                "tick those files or that month, and press Delete instead.\n\n"
+                "Everything goes to Paperwork → Trash, where the folder can be "
+                "restored whole."
             ),
-            accept_label="Delete",
+            accept_label=f"Delete “{folder.get('label') or name}”",
             destructive=True,
         ):
             return
-        try:
-            result = await delete_custom_folder(
-                str(self._selected["id"]), cascade=True
-            )
-        except ApiError as exc:
-            QMessageBox.warning(self, "Records", str(exc))
-            return
-        except Exception as exc:
-            QMessageBox.critical(self, "Records", f"Could not delete folder:\n{exc}")
-            return
-        self._selected = None
-        await self.refresh()
-        n = int(result.get("trashed_files") or 0)
-        self._status.setText(
-            f"Deleted “{name}” · {n} file(s) moved to Trash"
+        folder["file_count"] = n_files
+        folder["total_size"] = size
+        await self._run_trash(
+            files=[], folders=[folder], source=name, leave_folder=True
         )
 
     def _cut_file_ids(self) -> set[str]:
@@ -2087,24 +2820,6 @@ class ReceiptRecordsPanel(QWidget):
                 pass
         self._status.setText(f"Pasted {ok} copy(ies) to {out}")
         self._sync_custom_actions()
-
-    async def _toolbar_delete(self) -> None:
-        file_ids = [
-            str(r.get("id") or "")
-            for r in self._selected_content_rows()
-            if r.get("_row_kind") == "file" and r.get("id")
-        ]
-        if file_ids:
-            await self._trash_selected_files()
-            return
-        if self._kind == "custom" and self._selected and self._selected.get("id"):
-            await self._delete_custom()
-            return
-        QMessageBox.information(
-            self,
-            "Delete",
-            "Select file(s) to Trash, or a custom folder to delete (cascade to Trash).",
-        )
 
     # ── Upload ────────────────────────────────────────────────────────────
 

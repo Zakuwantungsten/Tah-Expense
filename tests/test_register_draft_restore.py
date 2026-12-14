@@ -329,7 +329,8 @@ def test_footer_excludes_editable_copy_of_saved_row(register):
 
     register._update_footer()
     assert "2 entries" in register._totals_label.text()
-    assert "6,000" in register._totals_label.text()
+    # Money moved out of the meta label into the stacked TOTAL footer tile.
+    assert "6,000" in register._footer_tzs["totals"].text()
 
 
 def test_compact_empty_editable_rows_packs_leftover_after_clear_in_place(register):

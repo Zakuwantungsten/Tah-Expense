@@ -103,8 +103,13 @@ def test_accountant_dashboard_stylesheets_parse(qapp, monkeypatch):
     from tahmeed.ui.accountant.dashboard import AccountantDashboard
 
     # Avoid qasync/network side effects; this test only checks QSS parse.
+    # Notification counts arrive over a long-poll stream (started in __init__,
+    # restarted by a watchdog timer) rather than a polling timer.
     monkeypatch.setattr(
-        AccountantDashboard, "_poll_notification_counts", lambda self: None
+        AccountantDashboard, "_start_notification_stream", lambda self: None
+    )
+    monkeypatch.setattr(
+        AccountantDashboard, "_ensure_notification_stream", lambda self: None
     )
     monkeypatch.setattr(
         AccountantDashboard,

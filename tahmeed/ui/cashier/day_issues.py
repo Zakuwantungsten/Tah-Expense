@@ -1847,13 +1847,13 @@ class DayIssuesWidget(QWidget):
         self._search_clear_btn.setStyleSheet(
             (
                 f"QPushButton{{background:{_BLUE};color:#FFF;border:none;border-radius:5px;"
-                "font-size:12px;font-weight:600;font-family:'Segoe UI';padding:0 14px;}}"
+                "font-size:12px;font-weight:600;font-family:'Segoe UI';padding:0 14px;}"
                 f"QPushButton:hover{{background:#005EA3;}}"
             )
             if has_text else
             (
                 f"QPushButton{{background:{_WHITE};color:{_T1};border:1px solid {_BORDER};"
-                "border-radius:5px;font-size:12px;font-family:'Segoe UI';padding:0 14px;}}"
+                "border-radius:5px;font-size:12px;font-family:'Segoe UI';padding:0 14px;}"
                 f"QPushButton:hover{{background:{_BG};}}"
             )
         )

@@ -1059,7 +1059,7 @@ class ManageItemsWidget(QWidget):
             f"QLabel {{ background: transparent; border: none; color: {_T2};"
             " font-size: 12px; font-family:'Segoe UI'; }"
             f"QSpinBox {{ background: transparent; border: none; color: {_T1};"
-            " font-size: 12px; font-family:'Segoe UI'; min-width: 52px; }}"
+            " font-size: 12px; font-family:'Segoe UI'; min-width: 52px; }"
         )
         dup_lay = QHBoxLayout(dup_wrap)
         dup_lay.setContentsMargins(10, 0, 6, 0)

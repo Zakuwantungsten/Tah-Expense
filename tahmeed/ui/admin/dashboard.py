@@ -93,7 +93,7 @@ class AdminDashboard(QWidget):
             "QCheckBox{color:#111827;}"
         ))
 
-        self._users = UsersTab()
+        self._users = UsersTab(actor_role=user.role)
         self._settings = SettingsTab()
         self._receipts = ReceiptStoragePanel()
         self._security = SecurityTab()

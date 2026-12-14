@@ -65,6 +65,17 @@ def _match(doc: dict, query: dict) -> bool:
     return True
 
 
+def _apply_update(doc: dict, update: dict) -> None:
+    for key, value in (update.get("$set") or {}).items():
+        if "." in key:  # dotted path, e.g. record.folder_id
+            head, _, tail = key.partition(".")
+            doc.setdefault(head, {})[tail] = value
+        else:
+            doc[key] = value
+    for key in update.get("$unset") or {}:
+        doc.pop(key, None)
+
+
 class FakeColl:
     def __init__(self, documents: list[dict] | None = None) -> None:
         self.documents = list(documents or [])
@@ -85,8 +96,7 @@ class FakeColl:
         for doc in self.documents:
             if not _match(doc, query):
                 continue
-            if "$set" in update:
-                doc.update(update["$set"])
+            _apply_update(doc, update)
             return SimpleNamespace(modified_count=1)
         return SimpleNamespace(modified_count=0)
 
@@ -95,8 +105,7 @@ class FakeColl:
         for doc in self.documents:
             if not _match(doc, query):
                 continue
-            if "$set" in update:
-                doc.update(update["$set"])
+            _apply_update(doc, update)
             n += 1
         return SimpleNamespace(modified_count=n)
 
@@ -535,3 +544,183 @@ async def test_record_search_includes_subfolders(tmp_path: Path) -> None:
         "invoice-top.pdf",
         "invoice-nested.pdf",
     }
+
+
+async def _covernotes_with_files(db, base, n: int = 3):
+    from datetime import date as date_cls
+
+    folder = await create_custom_folder(db, label="Covernotes")
+    sub = await create_custom_folder(db, label="Kenya", parent_id=folder["id"])
+    ids = []
+    for i, fid in enumerate([folder["id"]] * n + [sub["id"]]):
+        dest = await resolve_record_destination(db, kind="custom", folder_id=fid)
+        meta = await store_record_file_bytes(
+            db,
+            base,
+            filename=f"cn-{i}.pdf",
+            content=b"%PDF-1.4 cn " + str(i).encode(),
+            destination=dest,
+            file_date=date_cls(2026, 5, 10),
+        )
+        ids.append(meta["id"])
+    return folder, sub, ids
+
+
+@pytest.mark.asyncio
+async def test_deleted_folder_shows_as_one_trash_row_and_restores_whole(tmp_path: Path) -> None:
+    """Prod accident: Covernotes cascade-deleted. Trash must show the folder,
+    and restoring it must bring files back INTO Records (not orphaned)."""
+    from app.receipt_records_ops import (
+        delete_custom_folder,
+        list_trash_view,
+        restore_trashed_folder,
+    )
+
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    folder, sub, ids = await _covernotes_with_files(db, base)
+
+    await delete_custom_folder(db, ObjectId(folder["id"]), cascade=True)
+    assert await list_record_files(db, kind="custom", folder_id=folder["id"]) == []
+
+    view = await list_trash_view(db)
+    assert view["items"] == []  # no loose files: they are inside the folder row
+    assert len(view["folders"]) == 1
+    row = view["folders"][0]
+    assert row["label"] == "Covernotes" and row["file_count"] == 4
+    assert row["subfolders"] == 1
+    inside = await list_trash_view(db, folder_id=folder["id"])
+    assert {i["id"] for i in inside["items"]} == set(ids)
+
+    result = await restore_trashed_folder(db, folder["id"])
+    assert result["restored"] == 4 and result["revived_folders"] == 2
+    live = {f["id"] for f in await list_custom_folders(db)}
+    assert {folder["id"], sub["id"]} <= live
+    back = await list_record_files(
+        db, kind="custom", folder_id=folder["id"], include_subfolders=True
+    )
+    assert {r["id"] for r in back} == set(ids)
+    assert (await list_trash_view(db))["folders"] == []
+
+
+@pytest.mark.asyncio
+async def test_restoring_one_file_revives_its_folder(tmp_path: Path) -> None:
+    from app.receipt_ops import restore_trashed_receipt_files
+    from app.receipt_records_ops import delete_custom_folder, revive_folders_for_files
+
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    folder, _sub, ids = await _covernotes_with_files(db, base)
+    await delete_custom_folder(db, ObjectId(folder["id"]), cascade=True)
+
+    await restore_trashed_receipt_files(db, file_ids=[ids[0]])
+    await revive_folders_for_files(db, [ids[0]])
+    listed = await list_record_files(db, kind="custom", folder_id=folder["id"])
+    assert [r["id"] for r in listed] == [ids[0]]
+    assert folder["id"] in {f["id"] for f in await list_custom_folders(db)}
+
+
+@pytest.mark.asyncio
+async def test_restore_merges_into_recreated_folder(tmp_path: Path) -> None:
+    """User re-created "Covernotes" after the delete: restore joins it."""
+    from app.receipt_records_ops import delete_custom_folder, restore_trashed_folder
+
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    folder, _sub, ids = await _covernotes_with_files(db, base)
+    await delete_custom_folder(db, ObjectId(folder["id"]), cascade=True)
+    again = await create_custom_folder(db, label="Covernotes")
+
+    result = await restore_trashed_folder(db, folder["id"])
+    assert result["merged_folders"] == 1
+    names = [f["label"] for f in await list_custom_folders(db) if not f["parent_id"]]
+    assert names.count("Covernotes") == 1
+    back = await list_record_files(
+        db, kind="custom", folder_id=again["id"], include_subfolders=True
+    )
+    assert {r["id"] for r in back} == set(ids)
+
+
+@pytest.mark.asyncio
+async def test_refile_moves_files_to_another_month(tmp_path: Path) -> None:
+    """Wrong "File as" date: re-file into the right month, same folder."""
+    from datetime import date as date_cls
+
+    from app.receipt_records_ops import list_record_months, move_record_files
+
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    folder, _sub, ids = await _covernotes_with_files(db, base, n=2)
+    dest = await resolve_record_destination(db, kind="custom", folder_id=folder["id"])
+
+    result = await move_record_files(
+        db, base, file_ids=ids[:2], destination=dest, file_date=date_cls(2026, 6, 3)
+    )
+    assert result["moved"] == 2
+    months = {
+        m["month_key"]: m["file_count"]
+        for m in await list_record_months(db, kind="custom", folder_id=folder["id"])
+    }
+    assert months == {"2026-06": 2}
+    moved = await list_record_files(db, kind="custom", folder_id=folder["id"])
+    for row in moved:
+        assert row["record"]["file_date"] == "2026-06-03"
+        assert "/2026/06/" in row["record"]["path"]
+        assert (base / Path(*row["record"]["path"].split("/"))).is_file()
+
+
+@pytest.mark.asyncio
+async def test_old_restore_all_orphans_are_healed_on_load(tmp_path: Path) -> None:
+    """Prod state: an older API's Restore all un-trashed ~1k files but left
+    Covernotes deleted → files in Receipt storage, none in Records. Loading
+    Records destinations must repair it."""
+    from app.receipt_ops import restore_all_trashed_receipt_files
+    from app.receipt_records_ops import delete_custom_folder
+
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    folder, sub, ids = await _covernotes_with_files(db, base)
+    await delete_custom_folder(db, ObjectId(folder["id"]), cascade=True)
+    await restore_all_trashed_receipt_files(db)  # old behaviour: no folder revive
+    assert folder["id"] not in {f["id"] for f in await list_custom_folders(db)}
+
+    payload = await list_record_destinations(db)
+
+    custom = {r["id"]: r for r in payload["custom"]}
+    assert folder["id"] in custom and sub["id"] in custom
+    back = await list_record_files(
+        db, kind="custom", folder_id=folder["id"], include_subfolders=True
+    )
+    assert {r["id"] for r in back} == set(ids)
+
+
+@pytest.mark.asyncio
+async def test_move_folder_relocates_subtree_and_browse_copies(tmp_path: Path) -> None:
+    from app.receipt_records_ops import move_custom_folder
+
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    folder, sub, ids = await _covernotes_with_files(db, base)
+    target = await create_custom_folder(db, label="Insurance")
+
+    moved = await move_custom_folder(db, base, ObjectId(folder["id"]), parent_id=target["id"])
+
+    assert moved["display_label"] == "Insurance / Covernotes"
+    assert moved["moved_files"] == 4
+    for row in await list_record_files(
+        db, kind="custom", folder_id=folder["id"], include_subfolders=True
+    ):
+        path = row["record"]["path"]
+        assert path.startswith("records/custom/insurance/covernotes/"), path
+        assert (base / Path(*path.split("/"))).is_file()
+    # Into its own subfolder → refused; back to the top level → fine.
+    with pytest.raises(ValueError):
+        await move_custom_folder(db, base, ObjectId(folder["id"]), parent_id=sub["id"])
+    top = await move_custom_folder(db, base, ObjectId(folder["id"]), parent_id=None)
+    assert top["display_label"] == "Covernotes"

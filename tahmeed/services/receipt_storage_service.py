@@ -96,6 +96,32 @@ async def list_receipt_trash(*, limit: int = 200, q: str = "") -> dict[str, Any]
     )
 
 
+async def list_receipt_trash_view(*, q: str = "", folder_id: str = "") -> dict[str, Any]:
+    """Recycle-Bin view: ``folders`` (deleted folders) + loose ``items``.
+
+    With *folder_id*: the files inside that deleted folder.
+    """
+    params: dict[str, Any] = {}
+    if q.strip():
+        params["q"] = q.strip()
+    if folder_id:
+        params["folder_id"] = folder_id
+    return await api_client.request("GET", "v1/receipts/trash/view", params=params)
+
+
+async def trash_folder_file_ids(folder_id: str) -> list[str]:
+    payload = await api_client.request(
+        "GET", "v1/receipts/trash/folder-files", params={"folder_id": folder_id}
+    )
+    return [str(x) for x in (payload or {}).get("file_ids") or []]
+
+
+async def restore_receipt_trash_folder(folder_id: str) -> dict[str, Any]:
+    return await api_client.request(
+        "POST", "v1/receipts/trash/restore-folder", json={"folder_id": folder_id}
+    )
+
+
 async def restore_all_receipt_trash() -> dict[str, Any]:
     return await api_client.request("POST", "v1/receipts/trash/restore-all")
 

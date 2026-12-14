@@ -245,8 +245,9 @@ async def test_dup_keep_for_later_returns_true_without_sync_pending(
     assert meta.get("deferred_dups") == 1
     # Move to Skipped removes the dup from My entries.
     assert not register._row_has_data(0)
-    assert messages and "possible duplicate" in messages[0].lower()
-    assert "skipped" in messages[0].lower()
+    # Progress pills ("Checking duplicates…") precede the outcome message.
+    assert messages and "possible duplicate" in messages[-1].lower()
+    assert "skipped" in messages[-1].lower()
 
 
 def test_duplicate_dialog_keep_for_later_api(qapp):

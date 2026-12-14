@@ -47,6 +47,18 @@ async def delete_custom_folder(
     )
 
 
+async def move_custom_folder(folder_id: str, parent_id: str = "") -> dict[str, Any]:
+    """Relocate a custom folder (and everything in it) under *parent_id*.
+
+    Empty *parent_id* = top level of Custom.
+    """
+    return await api_client.request(
+        "POST",
+        f"v1/receipts/records/folders/{folder_id}/move",
+        json={"parent_id": parent_id or ""},
+    )
+
+
 async def list_record_files(
     *,
     kind: str = "",
@@ -139,21 +151,24 @@ async def move_record_files(
     kind: str,
     ref_key: str = "",
     folder_id: str = "",
+    file_date: str = "",
 ) -> dict[str, Any]:
-    """Cut → Paste: move Records files into another destination."""
+    """Cut → Paste: move Records files into another destination.
+
+    *file_date* (YYYY-MM-DD) also re-files them under that filing month.
+    """
     ids = [str(x).strip() for x in file_ids if str(x or "").strip()]
     if not ids:
         return {"moved": 0, "skipped": 0, "requested": 0}
-    return await api_client.request(
-        "POST",
-        "v1/receipts/records/move",
-        json={
-            "file_ids": ids,
-            "kind": kind,
-            "ref_key": ref_key,
-            "folder_id": folder_id,
-        },
-    )
+    body: dict[str, Any] = {
+        "file_ids": ids,
+        "kind": kind,
+        "ref_key": ref_key,
+        "folder_id": folder_id,
+    }
+    if file_date:
+        body["file_date"] = file_date
+    return await api_client.request("POST", "v1/receipts/records/move", json=body)
 
 
 async def trash_record_files(file_ids: list[str]) -> dict[str, Any]:

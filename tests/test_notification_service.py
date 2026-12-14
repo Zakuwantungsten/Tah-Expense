@@ -212,7 +212,14 @@ def test_note_verify_queue_bump_lights_sidebar_and_protects(monkeypatch) -> None
     dashboard._sidebar = sidebar
     dashboard._protect_verify_badge_until = 0.0
     dashboard._kick_notification_refresh = lambda: kicks.append("kick")
-    dashboard._apply_draft_badges = lambda _count: None
+    # Drafts badge is recomputed as day-rows (not the stored line counter),
+    # so counts payloads schedule _refresh_drafts_badge() instead.
+    drafts_refreshes: list[str] = []
+    dashboard._refresh_drafts_badge = lambda: "refresh-drafts"
+    monkeypatch.setattr(
+        "tahmeed.ui.accountant.dashboard.asyncio.ensure_future",
+        lambda coro: drafts_refreshes.append(coro),
+    )
     dashboard._note_verify_queue_bump = (
         lambda n: AccountantDashboard._note_verify_queue_bump(dashboard, n)
     )
@@ -245,3 +252,4 @@ def test_note_verify_queue_bump_lights_sidebar_and_protects(monkeypatch) -> None
         "restore_requests": 0,
     })
     assert sidebar.verify_badge() == 5
+    assert drafts_refreshes == ["refresh-drafts"]

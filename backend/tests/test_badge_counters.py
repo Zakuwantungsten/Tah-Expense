@@ -97,6 +97,18 @@ def _open(status: str, **extra) -> dict:
     }
 
 
+class FakeReceiptRequests:
+    """No open receipt requests: approve/verify is never receipt-blocked."""
+
+    def find(self, *_args, **_kwargs):
+        return _EmptyCursor()
+
+
+class _EmptyCursor:
+    async def to_list(self, length: int | None = None) -> list[dict]:
+        return []
+
+
 def _app(collection: FakeTransactions, counters: FakeCounters):
     database = SimpleNamespace(
         db=SimpleNamespace(
@@ -105,6 +117,7 @@ def _app(collection: FakeTransactions, counters: FakeCounters):
             operation_events=FakeOperationEvents(),
             users=FakeUsers(),
             system_counters=counters,
+            receipt_requests=FakeReceiptRequests(),
         )
     )
     return create_app(settings=settings(), database=database)

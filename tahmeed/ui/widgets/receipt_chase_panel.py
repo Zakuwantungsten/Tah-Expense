@@ -225,7 +225,7 @@ _MAIN_EXPORT_HEADERS = [
 _MAIN_FILTER_FIELD_SS = with_combo_popup(
     f"QComboBox,QDateEdit,QLineEdit{{border:1px solid {_BORDER};border-radius:4px;"
     f"padding:0 8px;background:#FFFFFF;font:12px 'Segoe UI';color:{_TEXT};"
-    "min-height:28px;max-height:28px;}}"
+    "min-height:28px;max-height:28px;}"
     f"QComboBox:focus,QDateEdit:focus,QLineEdit:focus{{border-color:{_ACCENT};}}"
 )
 
@@ -496,7 +496,7 @@ def _icon_btn(icon: str, tooltip: str) -> QPushButton:
     btn.setStyleSheet(
         with_light_popups(
             f"QPushButton{{background:{_CARD};color:{_TEXT};border:1px solid {_BORDER};"
-            "border-radius:4px;padding:0;}}"
+            "border-radius:4px;padding:0;}"
             "QPushButton:hover{background:#F8FAFC;}"
             "QPushButton:disabled{color:#9CA3AF;}"
         )
@@ -514,7 +514,7 @@ def _row_action_btn(text: str, icon: str) -> QPushButton:
     btn.setStyleSheet(
         with_light_popups(
             f"QPushButton{{background:{_CARD};color:{_TEXT};border:1px solid {_BORDER};"
-            "border-radius:3px;padding:0 6px;font:600 11px 'Segoe UI';}}"
+            "border-radius:3px;padding:0 6px;font:600 11px 'Segoe UI';}"
             "QPushButton:hover{background:#F8FAFC;}"
         )
     )
@@ -3046,7 +3046,7 @@ class ReceiptChasePanel(QWidget):
         self._own_search.setStyleSheet(
             f"QLineEdit{{font:12px 'Segoe UI';color:{_TEXT};"
             f"border:1px solid {_BORDER};border-radius:4px;"
-            "padding:0 8px;background:#FFFFFF;min-height:0;max-height:28px;}}"
+            "padding:0 8px;background:#FFFFFF;min-height:0;max-height:28px;}"
         )
         self._own_search.returnPressed.connect(
             lambda: schedule_coro(self._load_requests())

@@ -660,7 +660,7 @@ class AccountantDashboard(QWidget):
 
         if key == "manage_users":
             from tahmeed.ui.admin.users_tab import UsersTab
-            tab = UsersTab()
+            tab = UsersTab(actor_role=self._user.role)
             tab.view_sessions_requested.connect(self._open_user_sessions_dialog)
             tab.view_audit_requested.connect(self._open_user_audit_dialog)
             return tab

@@ -592,7 +592,7 @@ class TruckCorrectionDialog(QDialog):
             f"QHeaderView::section {{ background: {_ROW_ODD}; color: {_T2};"
             f" border: none; border-bottom: 1px solid {_BORDER};"
             f" padding: 0 6px; height: {_HDR_H}px;"
-            " font-size: 9px; font-weight: 600; font-family: 'Segoe UI'; }}"
+            " font-size: 9px; font-weight: 600; font-family: 'Segoe UI'; }"
             f"QTableWidget::item {{ padding: 1px 6px; color: {_T1}; }}"
             f"QTableWidget::item:selected {{ background: {_BLUE_L}; color: {_T1}; }}"
         )

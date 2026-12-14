@@ -45,13 +45,33 @@ from tahmeed.ui.widgets.table_contrast import apply_light_table_contrast, light_
 from tahmeed.ui.widgets.popup_styles import apply_light_menu
 
 
-def _editable_roles(user: Optional[User] = None) -> list[str]:
-    """Roles available in Add/Edit — accountants share Superadmin Users-tab powers."""
-    roles = ["cashier", "accountant", "admin"]
-    # Keep current role selectable even if the catalog expands later.
+_ROLE_RANK = {"cashier": 1, "accountant": 2, "admin": 3}
+
+
+def _editable_roles(
+    user: Optional[User] = None, actor_role: Optional[str] = None
+) -> list[str]:
+    """Roles the signed-in *actor_role* may pick in Add/Edit.
+
+    Mirrors the server rule: own level and below, never ``admin`` (admins come
+    only from first-run bootstrap). Unknown actor falls back to accountant.
+    The edited user's current role stays listed so an unchanged save works.
+    """
+    rank = _ROLE_RANK.get(actor_role or "accountant", 0)
+    roles = [r for r, k in _ROLE_RANK.items() if r != "admin" and k <= rank]
     if user and user.role and user.role not in roles:
         roles.append(user.role)
     return roles
+
+
+def _can_change_role(user: Optional[User], actor_role: Optional[str]) -> bool:
+    """False when editing a user who outranks the actor, or an admin."""
+    if user is None:
+        return True
+    target = _ROLE_RANK.get(user.role or "", 0)
+    if user.role == "admin":
+        return False  # nobody can demote/re-role an admin via the app
+    return target <= _ROLE_RANK.get(actor_role or "accountant", 0)
 
 
 class _UserDialog(QDialog):
@@ -61,9 +81,11 @@ class _UserDialog(QDialog):
         parent=None,
         *,
         password_policy: Optional[dict] = None,
+        actor_role: Optional[str] = None,
     ):
         super().__init__(parent)
         self._user = user
+        self._actor_role = actor_role
         self._password_policy = dict(password_policy or DEFAULTS)
         self.result_data: dict = {}
         self.setWindowTitle("Edit User" if user else "Add User")
@@ -89,7 +111,8 @@ class _UserDialog(QDialog):
 
         self._role = QComboBox()
         self._role.setFixedHeight(32)
-        self._role.addItems(_editable_roles(self._user))
+        self._role.addItems(_editable_roles(self._user, self._actor_role))
+        self._role.setEnabled(_can_change_role(self._user, self._actor_role))
         form.addRow("Role:", self._role)
 
         self._password = QLineEdit()
@@ -213,8 +236,9 @@ class UsersTab(QWidget):
     view_sessions_requested = Signal(str)  # username
     view_audit_requested = Signal(str)  # username
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, actor_role: Optional[str] = None):
         super().__init__(parent)
+        self._actor_role = actor_role
         self._users: List[User] = []
         self._build_ui()
         asyncio.ensure_future(self._load())
@@ -348,7 +372,11 @@ class UsersTab(QWidget):
             return dict(DEFAULTS)
 
     async def _open_add(self) -> None:
-        dlg = _UserDialog(parent=self, password_policy=await self._password_policy())
+        dlg = _UserDialog(
+            parent=self,
+            password_policy=await self._password_policy(),
+            actor_role=self._actor_role,
+        )
         if dlg.exec() == QDialog.Accepted:
             await self._do_add(dlg.result_data)
 
@@ -366,7 +394,10 @@ class UsersTab(QWidget):
 
     async def _open_edit(self, user: User) -> None:
         dlg = _UserDialog(
-            user=user, parent=self, password_policy=await self._password_policy()
+            user=user,
+            parent=self,
+            password_policy=await self._password_policy(),
+            actor_role=self._actor_role,
         )
         if dlg.exec() == QDialog.Accepted:
             await self._do_edit(user._id, dlg.result_data)

@@ -54,6 +54,13 @@ class _Database:
             "system_settings": _Indexed(),
         }
 
+    def __getattr__(self, name: str) -> _Indexed:
+        # Like a real Mongo database: any other collection (e.g. receipt_requests)
+        # is available by attribute.
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self.collections.setdefault(name, _Indexed())
+
     def __getitem__(self, name: str) -> _Indexed:
         return self.collections.setdefault(name, _Indexed())
 

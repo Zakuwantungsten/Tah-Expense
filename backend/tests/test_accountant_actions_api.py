@@ -95,11 +95,24 @@ def settings() -> Settings:
     )
 
 
+class FakeReceiptRequests:
+    """No open receipt requests: approve/verify is never receipt-blocked."""
+
+    def find(self, *_args, **_kwargs):
+        return _EmptyCursor()
+
+
+class _EmptyCursor:
+    async def to_list(self, length: int | None = None) -> list[dict]:
+        return []
+
+
 def _app(collection: FakeTransactions, events: FakeEvents | None = None):
     database = SimpleNamespace(
         db=SimpleNamespace(
             transactions=collection,
             operation_events=events or FakeEvents(),
+            receipt_requests=FakeReceiptRequests(),
         )
     )
     return create_app(settings=settings(), database=database)

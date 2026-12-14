@@ -141,7 +141,7 @@ class DailyImportPreviewDialog(QDialog):
             " font-family:'Segoe UI'; font-size: 12px; color: #111827; }"
             f"QHeaderView::section {{ background: {_HDR_BG}; color: {_T1};"
             f" padding: 6px; border: none; border-bottom: 1px solid {_BORDER};"
-            " font-weight: 600; }}"
+            " font-weight: 600; }"
         )
         hh = table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)

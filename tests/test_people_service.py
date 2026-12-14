@@ -74,8 +74,15 @@ def test_people_facade_preserves_page_and_count_contracts() -> None:
             people_service.api_client.request = original
 
         assert len(page) == 23
-        assert page[0] == {"name": "PERSON 050", "active": False}
-        assert page[-1] == {"name": "PERSON 072", "active": False}
+        # Rows are normalized by _person_row (receipt-dossier fields default).
+        defaults = {
+            "phone": "",
+            "receives_receipt_requests": True,
+            "user_id": None,
+            "id": None,
+        }
+        assert page[0] == {"name": "PERSON 050", "active": False, **defaults}
+        assert page[-1] == {"name": "PERSON 072", "active": False, **defaults}
         assert count == 73
         assert calls[0] == {
             "path": "v1/people",

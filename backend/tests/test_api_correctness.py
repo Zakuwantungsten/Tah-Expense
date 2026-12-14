@@ -223,33 +223,79 @@ async def test_final_active_admin_cannot_be_removed() -> None:
     assert db.users.documents[0]["active"] is True
 
 
+def _new_user(username: str, role: str) -> UserCreate:
+    return UserCreate(
+        username=username,
+        password="Long-enough-pass1",
+        role=role,
+        full_name=username.title(),
+    )
+
+
 @pytest.mark.asyncio
-async def test_accountant_can_manage_users_including_admins() -> None:
+async def test_users_can_only_assign_own_level_and_below_never_admin() -> None:
     db = SimpleNamespace(users=FakeUsers())
     request = request_for(db)
-    cashier = await create_user(
-        UserCreate(
-            username="cashier",
-            password="Long-enough-pass1",
-            role="cashier",
-            full_name="Cashier User",
-        ),
-        request,
-        {"role": "accountant"},
-    )
-    assert cashier["role"] == "cashier"
 
-    admin = await create_user(
-        UserCreate(
-            username="another-admin",
-            password="Long-enough-pass1",
-            role="admin",
-            full_name="Another Admin",
+    # Admin: accountant + cashier, but never another admin.
+    for role in ("cashier", "accountant"):
+        made = await create_user(_new_user(f"a-{role}", role), request, {"role": "admin"})
+        assert made["role"] == role
+    with pytest.raises(ApiError) as raised:
+        await create_user(_new_user("admin2", "admin"), request, {"role": "admin"})
+    assert raised.value.code == "role_not_allowed"
+
+    # Accountant: own level and below, no admin.
+    for role in ("cashier", "accountant"):
+        made = await create_user(_new_user(f"b-{role}", role), request, {"role": "accountant"})
+        assert made["role"] == role
+    with pytest.raises(ApiError) as raised:
+        await create_user(_new_user("admin3", "admin"), request, {"role": "accountant"})
+    assert raised.value.code == "role_not_allowed"
+
+    # Cashier (or unknown role) cannot grant anything above cashier.
+    with pytest.raises(ApiError):
+        await create_user(_new_user("c-acc", "accountant"), request, {"role": "cashier"})
+    assert not any(d["role"] == "admin" for d in db.users.documents)
+
+
+@pytest.mark.asyncio
+async def test_role_changes_cannot_promote_to_admin_or_touch_higher_users() -> None:
+    admin_id, cashier_id = ObjectId(), ObjectId()
+    db = SimpleNamespace(
+        operation_locks=FakeLocks(),
+        users=FakeUsers(
+            [
+                {"_id": admin_id, "username": "boss", "role": "admin", "active": True},
+                {"_id": cashier_id, "username": "cash", "role": "cashier", "active": True},
+            ]
         ),
-        request,
-        {"role": "accountant"},
+        auth_sessions=FakeSessions(),
     )
-    assert admin["role"] == "admin"
+    request = request_for(db)
+
+    with pytest.raises(ApiError) as raised:
+        await update_user(str(cashier_id), UserUpdate(role="admin"), request, {"role": "admin"})
+    assert raised.value.code == "role_not_allowed"
+
+    with pytest.raises(ApiError) as raised:
+        await update_user(
+            str(admin_id), UserUpdate(role="cashier"), request, {"role": "accountant"}
+        )
+    assert raised.value.code == "role_not_allowed"
+    assert db.users.documents[0]["role"] == "admin"
+    assert db.operation_locks.documents == {}
+
+    # Saving an admin with its unchanged role (e.g. rename) still works.
+    same = await update_user(
+        str(admin_id), UserUpdate(role="admin", full_name="Boss"), request, {"role": "accountant"}
+    )
+    assert same["role"] == "admin"
+
+    promoted = await update_user(
+        str(cashier_id), UserUpdate(role="accountant"), request, {"role": "accountant"}
+    )
+    assert promoted["role"] == "accountant"
 
 
 @pytest.mark.asyncio

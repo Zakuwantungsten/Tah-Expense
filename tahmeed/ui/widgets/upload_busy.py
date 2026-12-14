@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -153,7 +154,7 @@ class _TransferView(QWidget):
         self._started = time.monotonic()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
+        lay.setSpacing(4)
 
         self.headline = QLabel("")
         self.headline.setWordWrap(True)
@@ -167,9 +168,16 @@ class _TransferView(QWidget):
             f"color:{_INK}; font-size:22px; font-family:'Segoe UI Semilight','Segoe UI';"
         )
         lay.addWidget(self.percent)
+        # Text keeps its natural height; only the graph absorbs spare space
+        # (otherwise the dialog's extra height opened big gaps between lines).
+        for label in (self.headline, self.percent):
+            label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        lay.addSpacing(6)
 
         self.graph = _SpeedGraph(self)
-        lay.addWidget(self.graph)
+        self.graph.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        lay.addWidget(self.graph, 1)
+        lay.addSpacing(6)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)

@@ -544,6 +544,362 @@ async def delete_custom_folder(
     }
 
 
+# ── Trash: deleted folders as folders, restore brings folders back ─────────
+
+
+async def _all_custom_folder_docs(db: Any) -> dict[str, dict[str, Any]]:
+    docs = await db.receipt_record_folders.find({"kind": "custom"}).to_list(length=None)
+    return {str(d.get("_id")): d for d in docs if d.get("_id") is not None}
+
+
+def _folder_deleted(doc: dict[str, Any] | None) -> bool:
+    return bool(doc) and doc.get("deleted_at") is not None
+
+
+def _deleted_root_id(folders: dict[str, dict[str, Any]], folder_id: str) -> str | None:
+    """Topmost deleted folder containing *folder_id* (itself included), else None."""
+    cur = folders.get(str(folder_id or ""))
+    if not _folder_deleted(cur):
+        return None
+    top = str(cur["_id"])
+    for _ in range(12):
+        parent = folders.get(str(cur.get("parent_id") or ""))
+        if not _folder_deleted(parent):
+            break
+        top, cur = str(parent["_id"]), parent
+    return top
+
+
+def _folder_chain(folders: dict[str, dict[str, Any]], folder_id: str) -> list[dict[str, Any]]:
+    """Root → leaf docs for *folder_id*, deleted or not."""
+    chain: list[dict[str, Any]] = []
+    cur = folders.get(str(folder_id or ""))
+    seen: set[str] = set()
+    while cur is not None and str(cur["_id"]) not in seen and len(chain) < 12:
+        seen.add(str(cur["_id"]))
+        chain.insert(0, cur)
+        cur = folders.get(str(cur.get("parent_id") or ""))
+    return chain
+
+
+def _folder_subtree(folders: dict[str, dict[str, Any]], root_id: str) -> list[str]:
+    children: dict[str, list[str]] = {}
+    for fid, doc in folders.items():
+        children.setdefault(str(doc.get("parent_id") or ""), []).append(fid)
+    out: list[str] = []
+    stack = [str(root_id)]
+    while stack:
+        cur = stack.pop()
+        if cur in out:
+            continue
+        out.append(cur)
+        stack.extend(children.get(cur) or [])
+    return out
+
+
+async def revive_record_folders(db: Any, folder_ids: set[str] | list[str]) -> dict[str, Any]:
+    """Bring deleted custom folders (and their deleted ancestors) back.
+
+    Restoring files from Trash only un-trashes the files; without this their
+    ``record.folder_id`` would still point at a deleted folder and they would
+    vanish from Records. If a live folder with the same name now exists in the
+    same place (re-created after the delete), files and subfolders are joined
+    into that folder instead of creating a duplicate.
+    """
+    folders = await _all_custom_folder_docs(db)
+    wanted: list[str] = []
+    for fid in folder_ids:
+        for doc in _folder_chain(folders, str(fid)):
+            key = str(doc["_id"])
+            if _folder_deleted(doc) and key not in wanted:
+                wanted.append(key)
+    # Parents first so a child's clash check sees its revived parent.
+    wanted.sort(key=lambda k: len(_folder_chain(folders, k)))
+    revived = 0
+    merged = 0
+    now = utcnow()
+    for key in wanted:
+        doc = folders[key]
+        clash = next(
+            (
+                other
+                for other in folders.values()
+                if not _folder_deleted(other)
+                and str(other["_id"]) != key
+                and str(other.get("slug") or "") == str(doc.get("slug") or "")
+                and str(other.get("parent_id") or "") == str(doc.get("parent_id") or "")
+            ),
+            None,
+        )
+        if clash is not None:
+            live_id = clash["_id"]
+            await db.receipt_files.update_many(
+                {"record.folder_id": key}, {"$set": {"record.folder_id": str(live_id)}}
+            )
+            await db.receipt_record_folders.update_many(
+                {"parent_id": doc["_id"]}, {"$set": {"parent_id": live_id}}
+            )
+            for other in folders.values():
+                if str(other.get("parent_id") or "") == key:
+                    other["parent_id"] = live_id
+            merged += 1
+            continue
+        await db.receipt_record_folders.update_one(
+            {"_id": doc["_id"]}, {"$set": {"deleted_at": None, "updated_at": now}}
+        )
+        doc["deleted_at"] = None
+        revived += 1
+    return {"revived_folders": revived, "merged_folders": merged}
+
+
+async def revive_folders_for_files(db: Any, file_ids: list[str]) -> dict[str, Any]:
+    """After restoring *file_ids*, revive the custom folders they belong to."""
+    ids = [str(x).strip() for x in file_ids if str(x or "").strip()]
+    if not ids:
+        return {"revived_folders": 0, "merged_folders": 0}
+    docs = await db.receipt_files.find(
+        {"_id": {"$in": ids}}, {"record.folder_id": 1}
+    ).to_list(length=None)
+    folder_ids = {
+        str((d.get("record") or {}).get("folder_id") or "")
+        for d in docs
+        if (d.get("record") or {}).get("folder_id")
+    }
+    return await revive_record_folders(db, folder_ids)
+
+
+async def heal_orphaned_record_files(db: Any) -> dict[str, Any]:
+    """Live files whose custom folder is deleted → bring that folder back.
+
+    Older APIs restored files from Trash without their folder, leaving them
+    invisible in Records (they still showed in Receipt storage). A deleted
+    folder that holds live files is never intended, so revive it. Cheap when
+    healthy: one small query for deleted folder ids.
+    """
+    deleted = await db.receipt_record_folders.find(
+        {"kind": "custom", "deleted_at": {"$ne": None}}, {"_id": 1}
+    ).to_list(length=None)
+    if not deleted:
+        return {"revived_folders": 0, "merged_folders": 0}
+    ids = [str(d["_id"]) for d in deleted if d.get("_id") is not None]
+    live = await db.receipt_files.find(
+        {
+            "record.folder_id": {"$in": ids},
+            "trashed": {"$ne": True},
+            "security_rejected": {"$ne": True},
+        },
+        {"record.folder_id": 1},
+    ).to_list(length=None)
+    orphan = {
+        str((d.get("record") or {}).get("folder_id") or "")
+        for d in live
+        if (d.get("record") or {}).get("folder_id")
+    }
+    if not orphan:
+        return {"revived_folders": 0, "merged_folders": 0}
+    return await revive_record_folders(db, orphan)
+
+
+async def move_custom_folder(
+    db: Any, base: Path, folder_id: ObjectId, *, parent_id: str | None
+) -> dict[str, Any]:
+    """Relocate a custom folder under another parent (``None`` = top level).
+
+    Like moving a folder in Explorer: subfolders and files go with it, and
+    every file's browse copy moves to the new ``records/custom/…`` path.
+    """
+    folders = await _all_custom_folder_docs(db)
+    key = str(folder_id)
+    doc = folders.get(key)
+    if not doc or _folder_deleted(doc):
+        raise ValueError("Custom folder not found")
+    target = str(parent_id or "").strip() or None
+    subtree = [f for f in _folder_subtree(folders, key) if not _folder_deleted(folders.get(f))]
+    if target is not None:
+        parent = folders.get(target)
+        if not parent or _folder_deleted(parent):
+            raise ValueError("Target folder not found")
+        if target in subtree:
+            raise ValueError("A folder cannot be moved into itself or its own subfolder")
+    if str(doc.get("parent_id") or "") == str(target or ""):
+        raise ValueError(f"“{doc.get('label')}” is already there")
+    # Depth: target chain + this subtree's height must stay within 8 levels.
+    height = max(
+        len(_folder_chain(folders, f)) - len(_folder_chain(folders, key)) + 1 for f in subtree
+    )
+    base_depth = len(_folder_chain(folders, target)) if target else 0
+    if base_depth + height > 8:
+        raise ValueError("Custom folder nesting is limited to 8 levels")
+    slug = str(doc.get("slug") or "")
+    clash = next(
+        (
+            other
+            for oid, other in folders.items()
+            if oid != key
+            and not _folder_deleted(other)
+            and str(other.get("slug") or "") == slug
+            and str(other.get("parent_id") or "") == str(target or "")
+        ),
+        None,
+    )
+    if clash is not None:
+        raise ValueError(
+            f"A folder named “{clash.get('label')}” already exists there — rename one first"
+        )
+    await db.receipt_record_folders.update_one(
+        {"_id": folder_id},
+        {"$set": {"parent_id": ObjectId(target) if target else None, "updated_at": utcnow()}},
+    )
+    moved_files = 0
+    for fid in subtree:
+        docs = await db.receipt_files.find(
+            {"record.folder_id": fid, "trashed": {"$ne": True}}, {"_id": 1}
+        ).to_list(length=None)
+        ids = [str(d["_id"]) for d in docs if d.get("_id") is not None]
+        if not ids:
+            continue
+        dest = await resolve_record_destination(db, kind="custom", folder_id=fid)
+        result = await move_record_files(db, base, file_ids=ids, destination=dest)
+        moved_files += int(result.get("moved") or 0)
+    updated = await db.receipt_record_folders.find_one({"_id": folder_id})
+    return {**(await _serialize_folder_with_path(db, updated or doc)), "moved_files": moved_files}
+
+
+_TRASH_FIELDS = {
+    "original_filename": 1,
+    "size": 1,
+    "content_type": 1,
+    "inbox_status": 1,
+    "stored_path": 1,
+    "trash_origin": 1,
+    "source": 1,
+    "trashed_at": 1,
+    "uploaded_at": 1,
+    "record": 1,
+}
+
+
+def _loose(text: str) -> str:
+    return "".join(ch for ch in str(text or "").casefold() if ch.isalnum())
+
+
+async def list_trash_view(
+    db: Any, *, q: str = "", folder_id: str = "", limit: int = 2000
+) -> dict[str, Any]:
+    """Trash like the Windows Recycle Bin: a deleted folder is ONE row.
+
+    Without *folder_id*: ``folders`` = deleted custom folders (topmost only)
+    with their trashed file count / size, ``items`` = trashed files that are
+    not inside a deleted folder. With *folder_id*: ``items`` = every trashed
+    file inside that deleted folder (and its subfolders).
+    """
+    from .receipt_ops import _trash_item_type
+
+    folders = await _all_custom_folder_docs(db)
+    docs = (
+        await db.receipt_files.find({"trashed": True}, _TRASH_FIELDS)
+        .sort([("trashed_at", -1), ("uploaded_at", -1)])
+        .to_list(length=None)
+    )
+    total = len(docs)
+    needle = _loose(q)
+    want_root = str(folder_id or "").strip()
+    groups: dict[str, dict[str, Any]] = {}
+    items: list[dict[str, Any]] = []
+    for doc in docs:
+        rec = doc.get("record") if isinstance(doc.get("record"), dict) else {}
+        root = _deleted_root_id(folders, str(rec.get("folder_id") or ""))
+        name = str(doc.get("original_filename") or "")
+        if want_root:
+            if root != want_root:
+                continue
+        elif root is not None:
+            g = groups.setdefault(
+                root, {"file_count": 0, "total_size": 0, "trashed_at": None}
+            )
+            g["file_count"] += 1
+            g["total_size"] += int(doc.get("size") or 0)
+            when = doc.get("trashed_at")
+            if when is not None and (g["trashed_at"] is None or when > g["trashed_at"]):
+                g["trashed_at"] = when
+            continue
+        if needle and needle not in _loose(name):
+            continue
+        origin = str(doc.get("trash_origin") or rec.get("path") or doc.get("stored_path") or "")
+        chain = _folder_chain(folders, str(rec.get("folder_id") or ""))
+        items.append(
+            {
+                "id": str(doc.get("_id") or ""),
+                "original_filename": name,
+                "size": int(doc.get("size") or 0),
+                "content_type": doc.get("content_type") or "",
+                "item_type": _trash_item_type(doc),
+                "inbox_status": doc.get("inbox_status") or "",
+                "stored_path": doc.get("stored_path") or "",
+                "original_location": origin.replace("\\", "/"),
+                "folder_path": " / ".join(str(d.get("label") or "") for d in chain),
+                "file_date": rec.get("file_date") or None,
+                "source": doc.get("source") or "",
+                "trashed_at": doc.get("trashed_at"),
+                "uploaded_at": doc.get("uploaded_at"),
+                "record_kind": rec.get("kind") or "",
+                "record_label": rec.get("label") or rec.get("ref_key") or "",
+            }
+        )
+    folder_rows: list[dict[str, Any]] = []
+    for root, stats in groups.items():
+        chain = _folder_chain(folders, root)
+        labels = [str(d.get("label") or "Folder") for d in chain]
+        if needle and not any(needle in _loose(lab) for lab in labels):
+            continue
+        slugs = [str(d.get("slug") or record_slug(str(d.get("label") or ""))) for d in chain]
+        folder_rows.append(
+            {
+                "folder_id": root,
+                "label": labels[-1] if labels else "Folder",
+                "display_label": " / ".join(labels),
+                "original_location": "records/custom/" + "/".join(slugs),
+                "subfolders": max(0, len(_folder_subtree(folders, root)) - 1),
+                **stats,
+            }
+        )
+    folder_rows.sort(key=lambda r: str(r.get("trashed_at") or ""), reverse=True)
+    cap = max(1, min(int(limit), 10_000))
+    return {
+        "folders": folder_rows,
+        "items": items[:cap],
+        "total": total,
+        "shown": min(len(items), cap),
+    }
+
+
+async def trashed_file_ids_in_folder(db: Any, folder_id: str) -> list[str]:
+    """Every trashed file inside deleted folder *folder_id* (incl. subfolders)."""
+    folders = await _all_custom_folder_docs(db)
+    subtree = _folder_subtree(folders, str(folder_id))
+    docs = await db.receipt_files.find(
+        {"trashed": True, "record.folder_id": {"$in": subtree}}, {"_id": 1}
+    ).to_list(length=None)
+    return [str(d["_id"]) for d in docs if d.get("_id") is not None]
+
+
+async def restore_trashed_folder(db: Any, folder_id: str) -> dict[str, Any]:
+    """Restore a deleted folder: its subfolders come back and every file in it."""
+    from .receipt_ops import restore_trashed_receipt_files
+
+    folders = await _all_custom_folder_docs(db)
+    root = str(folder_id or "").strip()
+    if root not in folders:
+        raise ValueError("Folder not found")
+    subtree = _folder_subtree(folders, root)
+    ids = await trashed_file_ids_in_folder(db, root)
+    result = await restore_trashed_receipt_files(db, file_ids=ids)
+    revive = await revive_record_folders(
+        db, {fid for fid in subtree if _folder_deleted(folders.get(fid))}
+    )
+    return {**result, **revive, "folder_id": root}
+
+
 async def _record_file_stats(
     db: Any,
 ) -> tuple[
@@ -616,6 +972,10 @@ async def list_record_destinations(db: Any) -> dict[str, Any]:
     Each row includes ``file_count`` and ``total_size`` (bytes of indexed Records
     files for that destination).
     """
+    try:
+        await heal_orphaned_record_files(db)
+    except Exception:  # never block the picker on a repair attempt
+        pass
     by_ref, by_folder = await _record_file_stats(db)
     cats = await db.categories.find(
         {},
@@ -981,11 +1341,14 @@ async def move_record_files(
     *,
     file_ids: list[str],
     destination: dict[str, Any],
+    file_date: date | None = None,
 ) -> dict[str, Any]:
     """Move Records files into another destination (Cut → Paste).
 
     Updates ``record`` metadata and rematerializes the browse copy under the
-    new ``records/…`` path. Primary ``files/`` bytes stay put.
+    new ``records/…`` path. Primary ``files/`` bytes stay put. With
+    *file_date* the files are also re-filed under that filing month
+    (fixing a wrong "File as" date) — same folder or a new one.
     """
     ensure_records_workspace(base)
     root = attachments_root(base)
@@ -1004,7 +1367,10 @@ async def move_record_files(
             skipped += 1
             continue
 
-        filed = _effective_record_day(doc) or utcnow()
+        if file_date is not None:
+            filed = datetime(file_date.year, file_date.month, file_date.day, tzinfo=UTC)
+        else:
+            filed = _effective_record_day(doc) or utcnow()
         stored_name = Path(str(doc.get("stored_path") or "")).name
         if not stored_name:
             skipped += 1
@@ -1038,9 +1404,12 @@ async def move_record_files(
             if str(s or "").strip()
         ]
         note_clean = str(rec.get("note") or "")
-        file_date_iso = str(rec.get("file_date") or "") or (
-            filed.date().isoformat() if isinstance(filed, datetime) else ""
-        )
+        if file_date is not None:
+            file_date_iso = file_date.isoformat()
+        else:
+            file_date_iso = str(rec.get("file_date") or "") or (
+                filed.date().isoformat() if isinstance(filed, datetime) else ""
+            )
         new_record = {
             "kind": destination["kind"],
             "folder_id": destination.get("folder_id"),

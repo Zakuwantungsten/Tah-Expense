@@ -96,7 +96,8 @@ def test_apply_mapping_to_draft_payload_stamps_parked_rows() -> None:
     )
 
     assert apply_mapping_to_draft_payload(draft, keys, sections=("parked_rows",), **common) == 1
-    assert cells_from_json(draft["new_rows"][0]["cells"])[COL_PAYEE] == ""
+    # Blank cells are omitted from draft JSON, so read with .get.
+    assert cells_from_json(draft["new_rows"][0]["cells"]).get(COL_PAYEE, "") == ""
     parked = draft["parked_rows"][0]
     assert cells_from_json(parked["cells"])[COL_PAYEE] == "CITY COUNCIL"
     assert parked["pending_meta"] == {"parked": True, "category_id": str(cat_id)}
@@ -148,8 +149,9 @@ def test_apply_mapping_to_draft_payload_clear_category() -> None:
     )
     assert n == 1
     cells = cells_from_json(draft["new_rows"][0]["cells"])
-    assert cells[COL_ITEM] == ""
-    assert cells[COL_PAYEE] == ""
+    # Blank cells are omitted from draft JSON (cells_for_json), so read with .get.
+    assert cells.get(COL_ITEM, "") == ""
+    assert cells.get(COL_PAYEE, "") == ""
     meta = draft["new_rows"][0]["pending_meta"] or {}
     assert "category_id" not in meta
 

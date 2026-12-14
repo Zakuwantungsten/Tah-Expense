@@ -1,3 +1,6 @@
+import tempfile
+import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -42,9 +45,14 @@ class FakeCursor:
 
 
 def settings() -> Settings:
+    # Point receipt storage at a path that never exists so the startup storage
+    # probe does not see a local ./var/attachments, write a volume marker there,
+    # or record receipt_storage_volume_token into system_settings.
+    missing = Path(tempfile.gettempdir()) / f"tahmeed-settings-test-{uuid.uuid4().hex}"
     return Settings(
         mongodb_uri="mongodb://localhost:27017",
         jwt_secret="a-test-secret-that-is-definitely-32-characters",
+        attachments_directory=missing,
     )
 
 

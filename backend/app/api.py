@@ -712,8 +712,29 @@ async def list_users(
     return json_safe(docs)
 
 
+_ROLE_RANK = {"cashier": 1, "accountant": 2, "admin": 3}
+
+
+def assignable_roles(actor_role: str | None) -> set[str]:
+    """Roles *actor_role* may grant: own level and below, never ``admin``.
+
+    Admins exist only via first-run bootstrap; nobody can create or promote
+    another admin through the Users endpoints.
+    """
+    rank = _ROLE_RANK.get(actor_role or "", 0)
+    return {r for r, k in _ROLE_RANK.items() if r != "admin" and k <= rank}
+
+
+def _assert_role_assignable(actor: dict, role: str) -> None:
+    if role not in assignable_roles(actor.get("role")):
+        raise ApiError(
+            403, "role_not_allowed", f"You are not allowed to assign the {role} role"
+        )
+
+
 @users.post("", status_code=201)
 async def create_user(body: UserCreate, request: Request, manager: Manager) -> dict:
+    _assert_role_assignable(manager, body.role)
     db = database(request)
     enforce_password_policy(body.password, await merged_settings(db))
     doc = body.model_dump(exclude={"password"})
@@ -800,6 +821,16 @@ async def update_user(user_id: str, body: UserUpdate, request: Request, manager:
         current = await db.users.find_one({"_id": oid})
         if not current or current.get("deleted_at"):
             raise ApiError(404, "not_found", "User not found")
+        new_role = values.get("role")
+        if new_role is not None and new_role != current.get("role"):
+            # Role changes: target must not outrank the actor, and the new
+            # role must be one the actor may grant (never admin).
+            actor_rank = _ROLE_RANK.get(manager.get("role") or "", 0)
+            if _ROLE_RANK.get(current.get("role") or "", 0) > actor_rank:
+                raise ApiError(
+                    403, "role_not_allowed", "You cannot change the role of a higher-level user"
+                )
+            _assert_role_assignable(manager, new_role)
         if values.get("active") is True:
             values.update(banned=False, ban_reason="", banned_at=None, banned_by=None)
         removes_active_admin = (

@@ -93,6 +93,11 @@ from .receipt_records_ops import (
     list_record_destinations,
     list_record_files,
     list_record_months,
+    list_trash_view,
+    move_custom_folder,
+    restore_trashed_folder,
+    revive_folders_for_files,
+    trashed_file_ids_in_folder,
     move_record_files,
     parse_record_file_date,
     rename_custom_folder,
@@ -230,6 +235,17 @@ class RecordsMoveBody(BaseModel):
     kind: str = Field(min_length=1)
     ref_key: str = ""
     folder_id: str = ""
+    # Optional new filing date (YYYY-MM-DD): re-file under that YYYY/MM.
+    file_date: str = ""
+
+
+class RecordFolderMoveBody(BaseModel):
+    # Empty = move to the top level of Custom.
+    parent_id: str = ""
+
+
+class TrashFolderBody(BaseModel):
+    folder_id: str = Field(min_length=1)
 
 
 class ReceiptTrashBody(BaseModel):
@@ -449,12 +465,66 @@ async def get_receipt_trash(
     )
 
 
+@receipts.get("/trash/view")
+async def get_receipt_trash_view(
+    request: Request,
+    _user: Manager,
+    q: str = Query(""),
+    folder_id: str = Query(""),
+    limit: int = Query(2000, ge=1, le=10_000),
+) -> dict[str, Any]:
+    """Recycle-Bin view: deleted folders as one row each, plus loose files."""
+    return json_safe(
+        await list_trash_view(_database(request), q=q, folder_id=folder_id, limit=limit)
+    )
+
+
+@receipts.get("/trash/folder-files")
+async def get_receipt_trash_folder_files(
+    request: Request, _user: Manager, folder_id: str = Query(..., min_length=1)
+) -> dict[str, Any]:
+    ids = await trashed_file_ids_in_folder(_database(request), folder_id)
+    return {"file_ids": ids}
+
+
+@receipts.post("/trash/restore-folder")
+async def post_receipt_trash_restore_folder(
+    request: Request,
+    actor: Manager,
+    body: TrashFolderBody,
+) -> dict[str, Any]:
+    """Restore a deleted folder with its subfolders and every file inside."""
+    db = _database(request)
+    try:
+        result = await restore_trashed_folder(db, body.folder_id)
+    except ValueError as exc:
+        raise ApiError(404, "folder_not_found", str(exc)) from None
+    await record_operation_event(
+        db=db,
+        action="receipts.trash_restore_folder",
+        actor=actor,
+        request=request,
+        entity_type="receipt_folder",
+        entity_ids=[body.folder_id],
+        details=result,
+    )
+    return json_safe(result)
+
+
 @receipts.post("/trash/restore-all")
 async def post_receipt_trash_restore_all(
     request: Request,
     actor: Manager,
 ) -> dict[str, Any]:
-    result = await restore_all_trashed_receipt_files(_database(request))
+    db = _database(request)
+    trashed = await db.receipt_files.find({"trashed": True}, {"_id": 1}).to_list(
+        length=None
+    )
+    result = await restore_all_trashed_receipt_files(db)
+    # Files from a deleted folder need the folder back to show in Records.
+    result.update(
+        await revive_folders_for_files(db, [str(d["_id"]) for d in trashed])
+    )
     await record_operation_event(
         db=_database(request),
         action="receipts.trash_restore_all",
@@ -520,6 +590,7 @@ async def post_receipt_trash_restore(
     if not ids:
         raise ApiError(422, "file_ids_required", "Select at least one file")
     result = await restore_trashed_receipt_files(_database(request), file_ids=ids)
+    result.update(await revive_folders_for_files(_database(request), ids))
     await record_operation_event(
         db=_database(request),
         action="receipts.trash_restore",
@@ -1776,6 +1847,37 @@ async def patch_record_folder(
     return json_safe(folder)
 
 
+@receipts.post("/records/folders/{folder_id}/move")
+async def post_record_folder_move(
+    folder_id: str,
+    body: RecordFolderMoveBody,
+    request: Request,
+    actor: Manager,
+) -> dict[str, Any]:
+    """Relocate a custom folder (with subfolders + files) under another parent."""
+    try:
+        oid = object_id(folder_id)
+    except ValueError as exc:
+        raise ApiError(422, "invalid_id", "Invalid folder id") from exc
+    await _require_receipt_storage(request)
+    db = _database(request)
+    base = await resolve_attachments_directory(_settings(request), db)
+    try:
+        folder = await move_custom_folder(db, base, oid, parent_id=body.parent_id or None)
+    except ValueError as exc:
+        raise ApiError(422, "invalid_move", str(exc)) from None
+    await record_operation_event(
+        db,
+        action="records.folder.move",
+        actor=actor,
+        request=request,
+        entity_type="receipt_record_folder",
+        entity_ids=[folder["id"]],
+        details={"parent_id": body.parent_id, "moved_files": folder.get("moved_files")},
+    )
+    return json_safe(folder)
+
+
 @receipts.delete("/records/folders/{folder_id}")
 async def delete_record_folder_route(
     folder_id: str,
@@ -2050,9 +2152,15 @@ async def post_records_move(
         )
     except ValueError as exc:
         raise ApiError(422, "invalid_destination", str(exc)) from None
+    new_date = None
+    if (body.file_date or "").strip():
+        try:
+            new_date = parse_record_file_date(body.file_date)
+        except ValueError as exc:
+            raise ApiError(422, "invalid_file_date", str(exc)) from None
     try:
         result = await move_record_files(
-            db, base, file_ids=file_ids, destination=destination
+            db, base, file_ids=file_ids, destination=destination, file_date=new_date
         )
     except ValueError as exc:
         raise ApiError(422, "move_failed", str(exc)) from None

@@ -125,7 +125,8 @@ async def test_online_save_enqueues_outbox_without_reload(register, monkeypatch)
     assert register._kick_outbox_after_save is True
     assert register._row_sync_status(0) == SYNC_PENDING
     assert load_calls == []
-    assert messages and messages[0].startswith("Saved locally")
+    # Progress pills ("Checking duplicates…") precede the outcome message.
+    assert messages and messages[-1].startswith("Saved locally")
     draft = load_register_draft(
         register._user._id, register._current_date, merged=False
     )
@@ -351,6 +352,11 @@ async def test_parked_only_saves_parked_skips_off_date_and_non_parked(
     assert isinstance(sent[0], Transaction)
     assert not meta.get("queued")
     assert not meta.get("async_outbox")
-    # Non-parked row stays ordinary unsaved (no sync_status).
-    assert not (register._pending_row_meta.get(1) or {}).get("sync_status")
-    assert register._row_has_data(1)
+    # The parked row leaves My entries and leftover rows are packed up
+    # (_compact_empty_editable_rows), so the non-parked row is now row 0.
+    # It stays ordinary unsaved (no sync_status).
+    assert register._table.item(0, COL_TRUCK).text() == "YARD"
+    assert register._table.item(0, COL_TZS).text() == "2,000.00"
+    assert not (register._pending_row_meta.get(0) or {}).get("sync_status")
+    assert register._row_has_data(0)
+    assert not register._row_has_data(1)
