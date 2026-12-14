@@ -59,6 +59,7 @@ from tahmeed.ui.widgets.receipt_file_viewer import open_receipt_viewer
 from tahmeed.ui.widgets.windows_command_bar import WindowsExplorerChrome
 from tahmeed.ui.widgets.windows_drive_tiles import (
     WindowsDevicesAndDrives,
+    capacity_text,
     mounts_from_storage_status,
 )
 
@@ -773,12 +774,17 @@ class ReceiptBrowserPanel(QWidget):
             if isinstance(self._storage_status.get("probe"), dict)
             else {}
         )
-        free_h = probe.get("free_human") or "—"
-        total_h = probe.get("total_human") or "—"
+        space = capacity_text(
+            free_bytes=probe.get("free_bytes"),
+            total_bytes=probe.get("total_bytes"),
+            used_bytes=probe.get("used_bytes"),
+            free_human=probe.get("free_human"),
+            total_human=probe.get("total_human"),
+        )
         host = str(self._storage_status.get("host") or "")
         self._status.setText(
             f"Storages · {len(mounts)} mount(s) on server"
-            + (f" · {free_h} free of {total_h}" if free_h != "—" else "")
+            + (f" · {space}" if space != "—" else "")
             + (f" · {host}" if host else "")
             + " · double-click a storage to open"
         )
@@ -1210,19 +1216,12 @@ class ReceiptBrowserPanel(QWidget):
         if not dest:
             return
         out_dir = Path(dest) / "tahmeed-pasted-receipts"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        ok = 0
-        failed = 0
-        for row in fake_rows:
-            fid = str(row.get("file_id") or "")
-            name = str(row.get("name") or f"{fid}.bin")
-            safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)[:100]
-            try:
-                payload, _meta = await fetch_receipt_file_bytes(fid)
-                (out_dir / f"{fid[:8]}_{safe}").write_bytes(payload)
-                ok += 1
-            except Exception:
-                failed += 1
+        ok, failed, cancelled = await self._download_rows_with_progress(
+            fake_rows, out_dir
+        )
+        if cancelled:
+            self._status.setText(f"Paste cancelled · {ok} file(s) saved to {out_dir}")
+            return
         if clip.get("mode") == "cut" and ok:
             ids = [str(f["file_id"]) for f in clip["files"]]
             if not ask_confirm(
@@ -1438,24 +1437,28 @@ class ReceiptBrowserPanel(QWidget):
             return
         out_dir = Path(dest) / "tahmeed-selected-receipts"
         out_dir.mkdir(parents=True, exist_ok=True)
-        ok = 0
-        failed = 0
-        for row in rows:
-            fid = str(row.get("file_id") or "")
-            name = str(row.get("name") or f"{fid}.bin")
-            safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)[:100]
-            try:
-                payload, _meta = await fetch_receipt_file_bytes(fid)
-                (out_dir / f"{fid[:8]}_{safe}").write_bytes(payload)
-                ok += 1
-            except Exception:
-                failed += 1
+        ok, failed, cancelled = await self._download_rows_with_progress(rows, out_dir)
+        if cancelled:
+            self._status.setText(
+                f"Download cancelled · {ok} file(s) saved to {out_dir}"
+            )
+            return
         self._status.setText(f"Downloaded {ok} file(s)" + (f", {failed} failed" if failed else ""))
         QMessageBox.information(
             self,
             "Download selected",
             f"Saved {ok} file(s) to:\n{out_dir}"
             + (f"\nFailed: {failed}" if failed else ""),
+        )
+
+    async def _download_rows_with_progress(
+        self, rows: list[dict[str, Any]], out_dir: Path
+    ) -> tuple[int, int, bool]:
+        """Download behind the transfer window; returns (saved, failed, cancelled)."""
+        from tahmeed.ui.widgets.receipt_download import download_files_with_progress
+
+        return await download_files_with_progress(
+            self, rows, out_dir, fetch=fetch_receipt_file_bytes
         )
 
     # ── Pack tab actions ──────────────────────────────────────────────────
@@ -1550,19 +1553,29 @@ class ReceiptBrowserPanel(QWidget):
             )
             return
         # Pack each selected calendar day (transaction-date filter = that day)
+        from tahmeed.ui.widgets.upload_busy import UploadCancelled, await_with_busy
+
         combined = io.BytesIO()
         total_files = 0
         with zipfile.ZipFile(combined, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-            for day in days:
+            for n, day in enumerate(days, start=1):
                 try:
-                    payload, meta = await download_consolidate_pack(
-                        date_from=day,
-                        date_to=day,
-                        item=self._pack_item.text().strip(),
-                        payee=self._pack_payee.text().strip(),
-                        ownership=self._pack_own.text().strip(),
-                        approved_only=self._pack_approved.isChecked(),
+                    payload, meta = await await_with_busy(
+                        self,
+                        download_consolidate_pack(
+                            date_from=day,
+                            date_to=day,
+                            item=self._pack_item.text().strip(),
+                            payee=self._pack_payee.text().strip(),
+                            ownership=self._pack_own.text().strip(),
+                            approved_only=self._pack_approved.isChecked(),
+                        ),
+                        title="Pack selected days",
+                        message=f"Building ZIP on the server…\nDay {n} of {len(days)} · {day}",
                     )
+                except UploadCancelled:
+                    self._status.setText("Pack cancelled.")
+                    return
                 except Exception as exc:
                     QMessageBox.warning(
                         self, "Pack selected days", f"{day} failed:\n{exc}"
@@ -1616,15 +1629,25 @@ class ReceiptBrowserPanel(QWidget):
     async def _run_pack(
         self, *, date_from: date, date_to: date, to_folder: bool
     ) -> None:
+        from tahmeed.ui.widgets.upload_busy import UploadCancelled, await_with_busy
+
         try:
-            payload, meta = await download_consolidate_pack(
-                date_from=date_from.isoformat(),
-                date_to=date_to.isoformat(),
-                item=self._pack_item.text().strip(),
-                payee=self._pack_payee.text().strip(),
-                ownership=self._pack_own.text().strip(),
-                approved_only=self._pack_approved.isChecked(),
+            payload, meta = await await_with_busy(
+                self,
+                download_consolidate_pack(
+                    date_from=date_from.isoformat(),
+                    date_to=date_to.isoformat(),
+                    item=self._pack_item.text().strip(),
+                    payee=self._pack_payee.text().strip(),
+                    ownership=self._pack_own.text().strip(),
+                    approved_only=self._pack_approved.isChecked(),
+                ),
+                title="Pack & download",
+                message="Building ZIP on the server…",
             )
+        except UploadCancelled:
+            self._status.setText("Pack cancelled.")
+            return
         except Exception as exc:
             QMessageBox.critical(self, "Pack failed", str(exc))
             return

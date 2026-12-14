@@ -683,21 +683,18 @@ async def export_records_zip_fast(
         return bool(should_cancel is not None and should_cancel())
 
     def _arcname(row: dict[str, Any], used: set[str]) -> str:
+        from tahmeed.services.download_names import display_name, unique_name
+
         rec = row.get("record") if isinstance(row.get("record"), dict) else {}
         preferred = str((rec or {}).get("path") or "").replace("\\", "/").lstrip("/")
-        if preferred.startswith("records/"):
-            name = preferred
+        # Real names only: the disk copy is "<id>_<name>".
+        original = str(row.get("original_filename") or "").strip()
+        leaf = display_name(original or preferred or str(row.get("id") or "file"))
+        if preferred.startswith("records/") and "/" in preferred:
+            name = f"{preferred.rsplit('/', 1)[0]}/{leaf}"
         else:
-            name = str(row.get("original_filename") or row.get("id") or "file")
-            name = Path(name).name or "file"
-        base = name
-        n = 1
-        while name.lower() in used:
-            stem = Path(base)
-            name = f"{stem.with_suffix('')}__{n}{stem.suffix}"
-            n += 1
-        used.add(name.lower())
-        return name
+            name = leaf
+        return unique_name(name, used)
 
     page = max(50, min(int(batch_size or PACK_BATCH_SIZE), 2000))
     workers = max(1, int(concurrency or PACK_DOWNLOAD_CONCURRENCY))

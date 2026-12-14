@@ -20,7 +20,7 @@ from typing import Any
 
 from bson import ObjectId
 
-from .attachment_ops import attachments_root, safe_name
+from .attachment_ops import attachments_root, display_name, safe_name, unique_name
 from .mongo_async import aggregate_list
 from .receipt_ops import (
     INBOX_APPROVED,
@@ -1887,22 +1887,20 @@ async def list_record_files(
 def _pack_arcname(doc: dict[str, Any], *, used: set[str]) -> str:
     rec = doc.get("record") or {}
     preferred = str(rec.get("path") or "").replace("\\", "/").lstrip("/")
+    # Real name only — the disk copy is "<id>_<name>", which is not what
+    # people uploaded and should not come back in their ZIP.
+    original = str(doc.get("original_filename") or "").strip()
     if preferred.startswith("records/"):
-        name = preferred
+        folder = preferred.rsplit("/", 1)[0] if "/" in preferred else "records"
+        leaf = safe_name(Path(original).name) if original else display_name(preferred)
+        name = f"{folder}/{leaf}"
     else:
         kind = str(rec.get("kind") or "custom")
         disk = KIND_DISK.get(kind, "custom")
         slug = _folder_segment(str(rec.get("slug") or rec.get("ref_key") or "untitled"))
-        original = safe_name(str(doc.get("original_filename") or "file"))
-        name = f"records/{disk}/{slug}/{original}"
-    base = name
-    n = 1
-    while name.lower() in used:
-        stem = Path(base)
-        name = f"{stem.with_suffix('')}__{n}{stem.suffix}"
-        n += 1
-    used.add(name.lower())
-    return name
+        leaf = safe_name(Path(original).name) if original else "file"
+        name = f"records/{disk}/{slug}/{leaf}"
+    return unique_name(name, used)
 
 
 def _zip_compress_type_for(name: str) -> int:

@@ -2894,17 +2894,22 @@ class ReceiptRecordsPanel(QWidget):
         )
         if not dest:
             return
+        from tahmeed.ui.widgets.receipt_download import download_files_with_progress
+
         out = Path(dest) / "tahmeed-pasted-records"
-        out.mkdir(parents=True, exist_ok=True)
-        ok = 0
-        for fid in ids:
-            try:
-                payload, _ = await fetch_receipt_file_bytes(fid)
-                (out / f"{fid[:8]}.bin").write_bytes(payload)
-                ok += 1
-            except Exception:
-                pass
-        self._status.setText(f"Pasted {ok} copy(ies) to {out}")
+        # Real file names from the server (not "<id>.bin"), with progress.
+        ok, failed, cancelled = await download_files_with_progress(
+            self,
+            [{"file_id": fid} for fid in ids],
+            out,
+            fetch=fetch_receipt_file_bytes,
+            title="Paste copy",
+        )
+        self._status.setText(
+            ("Paste cancelled · " if cancelled else "")
+            + f"Pasted {ok} copy(ies) to {out}"
+            + (f" · {failed} failed" if failed else "")
+        )
         self._sync_custom_actions()
 
     # ── Upload ────────────────────────────────────────────────────────────
@@ -3119,6 +3124,12 @@ class ReceiptRecordsPanel(QWidget):
             busy.update("Listing files…", value=0, maximum=100)
 
             rate_meter = RateMeter()
+            from tahmeed.services.chunked_transfer import TransferSnapshot
+
+            report = busy.transfer_callback(
+                verb="Downloading", destination=Path(path).name
+            )
+            graph_shown = [False]
 
             def on_progress(
                 files_done: int,
@@ -3135,9 +3146,26 @@ class ReceiptRecordsPanel(QWidget):
                     return
                 if phase == "zipping":
                     busy.update(
-                        f"Writing ZIP…\n{files_done}/{files_total} files",
+                        f"Writing ZIP… {files_done}/{files_total} files",
                         value=max(files_total, 1),
                         maximum=max(files_total, 1),
+                    )
+                    return
+                if bytes_total > 0 or graph_shown[0]:
+                    # Same window as uploads: % complete, speed graph, time
+                    # left, items remaining, MB transferred.
+                    graph_shown[0] = True
+                    total_b = max(int(bytes_total), int(bytes_done))
+                    report(
+                        TransferSnapshot(
+                            files_done=files_done,
+                            files_total=files_total,
+                            bytes_done=bytes_done,
+                            bytes_total=total_b,
+                            current=str(detail or ""),
+                            rate_bps=rate_meter.update(bytes_done),
+                            phase="done" if phase == "done" else "downloading",
+                        )
                     )
                     return
                 # KiB keeps multi-GB totals inside Qt's 32-bit bar range.

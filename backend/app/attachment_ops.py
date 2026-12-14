@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -55,6 +56,37 @@ def safe_name(name: str) -> str:
     keep = "".join(c if c.isalnum() or c in "._- " else "_" for c in name.strip())
     keep = keep.strip(" ._") or "file"
     return keep[:120]
+
+
+_STORED_ID_PREFIX = re.compile(r"^[0-9a-fA-F]{24,32}_(?=.)")
+
+
+def display_name(name: str) -> str:
+    """Real file name for downloads: drop the ``<id>_`` disk-storage prefix.
+
+    Files are stored as ``<uuid hex>_<original>`` so names never clash on
+    disk; people downloading them should get ``<original>`` back.
+    """
+    base = Path(str(name or "")).name
+    return _STORED_ID_PREFIX.sub("", base, count=1) or base or "file"
+
+
+def unique_name(name: str, used: set[str]) -> str:
+    """``name``, or Windows-style ``stem (2).ext`` if already in *used*.
+
+    Comparison is case-insensitive (Windows / ZIP extractors); the chosen
+    name is added to *used*.
+    """
+    path = Path(name)
+    parent = "" if str(path.parent) in ("", ".") else f"{path.parent.as_posix()}/"
+    stem, ext = path.stem, path.suffix
+    candidate = name
+    n = 2
+    while candidate.lower() in used:
+        candidate = f"{parent}{stem} ({n}){ext}"
+        n += 1
+    used.add(candidate.lower())
+    return candidate
 
 
 def allowed_extension(filename: str) -> bool:

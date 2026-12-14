@@ -29,6 +29,51 @@ _BAR_WARN = "#E81123"  # Windows near-full red
 _NEAR_FULL = 0.90  # used ratio → red (Windows-ish)
 
 
+def format_size(n: Any) -> str | None:
+    """Bytes → short size. TB gets 2 decimals so a few GB used still shows."""
+    try:
+        value = float(n)
+    except (TypeError, ValueError):
+        return None
+    if value < 0:
+        return None
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.2f} TB" if unit == "TB" else f"{value:.1f} {unit}"
+        value /= 1024.0
+    return None
+
+
+def capacity_text(
+    *,
+    free_bytes: Any = None,
+    total_bytes: Any = None,
+    used_bytes: Any = None,
+    free_human: Any = None,
+    total_human: Any = None,
+) -> str:
+    """'4.2 GB used · 1.82 TB free of 1.82 TB' from exact bytes when known.
+
+    Falls back to the server's pre-rounded text when bytes are missing.
+    """
+    free_h = format_size(free_bytes) or (str(free_human) if free_human else None)
+    total_h = format_size(total_bytes) or (str(total_human) if total_human else None)
+    if used_bytes is None and free_bytes is not None and total_bytes is not None:
+        try:
+            used_bytes = max(0, int(total_bytes) - int(free_bytes))
+        except (TypeError, ValueError):
+            used_bytes = None
+    if not free_h or not total_h:
+        return "—"
+    text = f"{free_h} free of {total_h}"
+    used_h = format_size(used_bytes)
+    if used_h:
+        text = f"{used_h} used · {text}"
+    return text
+
+
 class CapacityBar(QWidget):
     """Flat capacity meter; turns red when nearly full."""
 
@@ -53,6 +98,9 @@ class CapacityBar(QWidget):
         track = QRectF(r.x(), r.y(), r.width(), r.height())
         p.fillRect(track, QColor(_BAR_TRACK))
         fill_w = track.width() * self._ratio
+        if 0 < fill_w < 2:
+            # A few GB on a TB disk is under a pixel; keep a visible sliver.
+            fill_w = 2
         if fill_w > 0:
             color = QColor(_BAR_WARN if self._ratio >= _NEAR_FULL else _BAR_OK)
             p.fillRect(QRectF(track.x(), track.y(), fill_w, track.height()), color)
@@ -74,7 +122,7 @@ class DriveTile(QFrame):
         self.setObjectName("DriveTile")
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.setFixedSize(268, 92)
+        self.setFixedSize(310, 92)
         self._build()
         self._apply_chrome()
 
@@ -134,10 +182,14 @@ class DriveTile(QFrame):
             bar.set_ratio(0, 0)
         col.addWidget(bar)
 
-        free_h = str(self._mount.get("free_human") or "—")
-        total_h = str(self._mount.get("total_human") or "—")
         path = str(self._mount.get("path") or self._mount.get("mount_hint") or "")
-        sub = f"{free_h} free of {total_h}"
+        sub = capacity_text(
+            free_bytes=free_b,
+            total_bytes=total_b,
+            used_bytes=used_b,
+            free_human=self._mount.get("free_human"),
+            total_human=self._mount.get("total_human"),
+        )
         if path:
             # Keep path soft — Windows shows capacity first
             tip = path

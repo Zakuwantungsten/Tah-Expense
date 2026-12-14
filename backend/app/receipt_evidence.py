@@ -13,7 +13,7 @@ from typing import Any
 
 from bson import ObjectId
 
-from .attachment_ops import resolve_attachment_path
+from .attachment_ops import display_name, resolve_attachment_path
 from .receipt_ops import normalize_person_name, resolve_receipt_file_path
 from .security import utcnow
 
@@ -75,11 +75,15 @@ def _pack_filename(tx: dict[str, Any], file_id: str, original: str) -> str:
         else str(amount if amount is not None else "0")
     )
     ownership = _safe_segment(str(tx.get("ownership") or "unknown"), fallback="unknown")
-    ext = Path(original or "").suffix.lower()
+    real = display_name(original or "")
+    ext = Path(real).suffix.lower()
     if not ext or len(ext) > 8:
         ext = ".bin"
-    short_id = _safe_segment(file_id, fallback="file")[:24]
-    return f"{day}_{amount_s}_{ownership}_{short_id}{ext}"
+    # Real file name, not the internal id (index.csv keeps sha256 per file).
+    stem = _safe_segment(Path(real).stem, fallback="") or _safe_segment(
+        file_id, fallback="file"
+    )[:24]
+    return f"{day}_{amount_s}_{ownership}_{stem}{ext}"
 
 
 def _pack_relpath(tx: dict[str, Any], filename: str) -> str:
@@ -309,7 +313,10 @@ async def build_evidence_pack(
             elif existing[0] != digest:
                 stem = Path(filename).stem
                 ext = Path(filename).suffix
-                rel = _pack_relpath(tx, f"{stem}_{digest[:8]}{ext}")
+                n = 2
+                while rel in file_bytes and file_bytes[rel][0] != digest:
+                    rel = _pack_relpath(tx, f"{stem} ({n}){ext}")
+                    n += 1
                 file_bytes[rel] = (digest, content)
             index_rows.append(
                 {
@@ -508,10 +515,14 @@ async def build_consolidate_pack(
             filename = _pack_filename(tx, file_id or digest[:12], original)
             rel = _pack_relpath(tx, filename)
             # Avoid collisions inside the zip
-            if any(existing_rel == rel for existing_rel, _ in file_bytes.values()):
+            taken = {existing_rel for existing_rel, _ in file_bytes.values()}
+            if rel in taken:
                 stem = Path(filename).stem
                 ext = Path(filename).suffix
-                rel = _pack_relpath(tx, f"{stem}_{digest[:8]}{ext}")
+                n = 2
+                while rel in taken:
+                    rel = _pack_relpath(tx, f"{stem} ({n}){ext}")
+                    n += 1
             file_bytes[digest] = (rel, content)
             if file_id:
                 seen_file_ids.add(file_id)

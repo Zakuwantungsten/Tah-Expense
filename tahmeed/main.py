@@ -254,7 +254,16 @@ def main() -> None:
     def request_install(path: str) -> None:
         asyncio.ensure_future(_prepare_and_exit(path))
 
-    update_controller = UpdateController(request_install, app)
+    def _dashboard_window():
+        # Newest visible dashboard; None while only the login screen is up.
+        for window in reversed(_open_windows):
+            if window.isVisible():
+                return window
+        return None
+
+    update_controller = UpdateController(
+        request_install, app, host_window=_dashboard_window
+    )
     update_controller.start()
 
     def on_login_success(user):
@@ -314,6 +323,9 @@ def main() -> None:
         win.logout_requested.connect(on_logout)
         loading.set_status("Almost ready…")
         loading.finish(win)
+        # Check again once the dashboard is up so a release published since
+        # launch shows as an in-app notification, not only at next sign-in.
+        QTimer.singleShot(5_000, update_controller.check_now)
 
     login.login_successful.connect(on_login_success)
 

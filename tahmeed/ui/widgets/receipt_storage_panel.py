@@ -318,10 +318,16 @@ class ReceiptStoragePanel(QWidget):
             else "Server env (ATTACHMENTS_DIRECTORY)"
         )
         self._env.setText(str(status.get("env_path") or "—"))
-        free = probe.get("free_human") or "—"
-        total = probe.get("total_human") or "—"
+        from tahmeed.ui.widgets.windows_drive_tiles import capacity_text
+
         mount = probe.get("mount_hint") or probe.get("drive") or ""
-        space = f"{free} free of {total}"
+        space = capacity_text(
+            free_bytes=probe.get("free_bytes"),
+            total_bytes=probe.get("total_bytes"),
+            used_bytes=probe.get("used_bytes"),
+            free_human=probe.get("free_human"),
+            total_human=probe.get("total_human"),
+        )
         if mount:
             space = f"{space} · {mount}"
         self._space.setText(space)

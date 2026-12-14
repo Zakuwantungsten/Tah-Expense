@@ -4599,15 +4599,25 @@ class ReceiptChasePanel(QWidget):
         approved_only = True
         if hasattr(self, "_lib_approved_only"):
             approved_only = self._lib_approved_only.isChecked()
+        from tahmeed.ui.widgets.upload_busy import UploadCancelled, await_with_busy
+
         try:
-            payload, meta = await download_consolidate_pack(
-                date_from=d0.isoformat(),
-                date_to=d1.isoformat(),
-                item=self._lib_item.text().strip(),
-                payee=self._lib_payee.text().strip(),
-                ownership=self._lib_own.text().strip(),
-                approved_only=approved_only,
+            payload, meta = await await_with_busy(
+                self,
+                download_consolidate_pack(
+                    date_from=d0.isoformat(),
+                    date_to=d1.isoformat(),
+                    item=self._lib_item.text().strip(),
+                    payee=self._lib_payee.text().strip(),
+                    ownership=self._lib_own.text().strip(),
+                    approved_only=approved_only,
+                ),
+                title="Consolidate",
+                message="Building ZIP on the server…",
             )
+        except UploadCancelled:
+            self._status.setText("Consolidate cancelled.")
+            return
         except Exception as exc:
             QMessageBox.critical(self, "Consolidate failed", str(exc))
             return
@@ -5029,15 +5039,26 @@ class ReceiptChasePanel(QWidget):
         out = Path(path)
         if out.suffix.lower() != ".zip":
             out = out.with_suffix(".zip")
+        from tahmeed.ui.widgets.upload_busy import UploadCancelled, await_with_busy
+
         try:
-            payload, meta = await download_evidence_pack(
-                date_from=d0.isoformat(),
-                date_to=d1.isoformat(),
-                item=self._pack_item.text().strip(),
-                payee=self._pack_payee.text().strip(),
-                ownership=self._pack_own.text().strip(),
-                approved_only=self._pack_approved_only.isChecked(),
-            )
+            try:
+                payload, meta = await await_with_busy(
+                    self,
+                    download_evidence_pack(
+                        date_from=d0.isoformat(),
+                        date_to=d1.isoformat(),
+                        item=self._pack_item.text().strip(),
+                        payee=self._pack_payee.text().strip(),
+                        ownership=self._pack_own.text().strip(),
+                        approved_only=self._pack_approved_only.isChecked(),
+                    ),
+                    title="Evidence pack",
+                    message="Building evidence pack on the server…",
+                )
+            except UploadCancelled:
+                self._status.setText("Evidence pack cancelled.")
+                return
             out.write_bytes(payload)
             sha = meta.get("sha256") or ""
             self._status.setText(f"Saved {out.name} · sha={sha[:12]}…")

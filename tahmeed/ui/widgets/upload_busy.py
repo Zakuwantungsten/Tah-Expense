@@ -175,8 +175,10 @@ class _TransferView(QWidget):
         lay.addSpacing(6)
 
         self.graph = _SpeedGraph(self)
-        self.graph.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        lay.addWidget(self.graph, 1)
+        # Fixed, compact height (was ~185px stretched) so the chart stays small.
+        self.graph.setFixedHeight(96)
+        self.graph.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        lay.addWidget(self.graph)
         lay.addSpacing(6)
 
         grid = QGridLayout()
@@ -196,6 +198,7 @@ class _TransferView(QWidget):
             self._values[key] = v
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
+        lay.addStretch(1)
 
     def value(self, key: str) -> str:
         return self._values[key].text()
@@ -281,8 +284,16 @@ class _BusyDialog(QDialog):
             "  min-height: 28px; font-size: 13px;"
             "}"
             "QPushButton:hover { background: #F3F4F6; }"
-            f"QPushButton#busyCancel {{ border-color: {_BLUE}; color: {_BLUE}; }}"
-            f"QPushButton#busyCancel:hover {{ background: #E8F4FC; }}"
+            # Same Cancel style as the app's form dialogs (Manage Items etc.).
+            "QPushButton#busyCancel {"
+            "  background: #FFFFFF; color: #111827; border: 1px solid #E5E7EB;"
+            "  border-radius: 5px; padding: 0 18px; min-width: 0px;"
+            # Height lives here: a stylesheet min-height overrides setFixedHeight.
+            "  min-height: 32px; max-height: 32px;"
+            "  font-size: 13px; font-family: 'Segoe UI';"
+            "}"
+            "QPushButton#busyCancel:hover { background: #F4F6F8; }"
+            "QPushButton#busyCancel:pressed { background: #E5E7EB; }"
         )
 
         root = QVBoxLayout(self)
@@ -303,6 +314,7 @@ class _BusyDialog(QDialog):
             row.addStretch(1)
             self._cancel_btn = QPushButton("Cancel", self)
             self._cancel_btn.setObjectName("busyCancel")
+            self._cancel_btn.setCursor(Qt.PointingHandCursor)
             self._cancel_btn.clicked.connect(self.canceled.emit)
             row.addWidget(self._cancel_btn)
             root.addLayout(row)
@@ -323,7 +335,17 @@ class _BusyDialog(QDialog):
             self._panel.hide()
             self._root.insertWidget(0, self._transfer, 1)
             self.setMinimumWidth(540)
-            self.resize(max(self.width(), 560), max(self.height(), 400))
+            self._transfer.apply(snap, verb=verb, destination=destination)
+            # Size to the content so the Cancel button is never clipped.
+            # Show first: Qt only shows a widget added to a visible parent
+            # later, and hidden widgets count as zero height.
+            self._transfer.show()
+            self._root.invalidate()
+            self._root.activate()
+            need = self._root.totalSizeHint().height()
+            self.setMinimumHeight(need)
+            self.resize(max(self.width(), 560), need)
+            return
         self._transfer.apply(snap, verb=verb, destination=destination)
 
     def labelText(self) -> str:
@@ -567,3 +589,20 @@ class UploadBusy:
         self._dlg.reset()
         self._dlg.hide()
         self._dlg.close()
+
+
+async def await_with_busy(
+    parent: Optional[QWidget],
+    coro: Coroutine[Any, Any, _T],
+    *,
+    title: str,
+    message: str,
+) -> _T:
+    """Await a single server call behind the progress window with Cancel.
+
+    For downloads the server builds in one go (ZIP packs) where no byte
+    progress is available — the user sees the window instead of a plain
+    wait. Raises ``UploadCancelled`` when Cancel is clicked.
+    """
+    with UploadBusy(parent, message, title=title, cancellable=True) as busy:
+        return await busy.await_or_cancel(coro)
