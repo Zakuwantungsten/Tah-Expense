@@ -84,6 +84,102 @@ SEPARATE_RECORD_DESTINATIONS: tuple[tuple[str, str], ...] = (
     ("rahntech", "RahnTech"),
 )
 
+# How an upload is grouped inside its destination folder on disk / in browse:
+#   day   → …/<folder>/YYYY/MM/DD/<file>
+#   month → …/<folder>/YYYY/MM/<file>   (default; legacy rows have no field)
+#   year  → …/<folder>/YYYY/<file>
+#   flat  → …/<folder>/<file>           (no date sub-folders)
+# Chosen per upload; a folder remembers the last mode used. Changing the mode
+# never relocates files that are already filed.
+RECORD_GROUPINGS: tuple[str, ...] = ("day", "month", "year", "flat")
+DEFAULT_RECORD_GROUPING = "month"
+
+
+def normalize_record_grouping(value: Any, *, strict: bool = False) -> str:
+    """``day`` / ``month`` / ``year`` / ``flat``; blank → default month."""
+    key = str(value or "").strip().lower()
+    if not key:
+        return DEFAULT_RECORD_GROUPING
+    if key not in RECORD_GROUPINGS:
+        if strict:
+            raise ValueError("grouping must be day, month, year, or flat")
+        return DEFAULT_RECORD_GROUPING
+    return key
+
+
+def record_grouping_of(doc_or_record: dict[str, Any] | None) -> str:
+    """Effective grouping of a stored file doc (or its ``record`` block)."""
+    src = doc_or_record or {}
+    rec = src.get("record") if isinstance(src.get("record"), dict) else src
+    return normalize_record_grouping((rec or {}).get("grouping"))
+
+
+def _parse_grouping_filter(value: str | list[str] | None) -> list[str]:
+    """``"month,day"`` → ``["month", "day"]`` (validated, de-duplicated)."""
+    if value is None:
+        return []
+    raw = value if isinstance(value, list) else str(value).split(",")
+    out: list[str] = []
+    for part in raw:
+        key = str(part or "").strip().lower()
+        if not key:
+            continue
+        if key not in RECORD_GROUPINGS:
+            raise ValueError("grouping must be day, month, year, or flat")
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def _grouping_mongo_clause(groupings: list[str]) -> dict[str, Any]:
+    values: list[Any] = list(groupings)
+    if DEFAULT_RECORD_GROUPING in groupings:
+        # Legacy rows predate the field → they are month-grouped.
+        values.extend([None, ""])
+    return {"record.grouping": {"$in": values}}
+
+
+def record_grouping_key(destination: dict[str, Any]) -> str:
+    """Stable key of a destination folder for its remembered grouping."""
+    kind = str(destination.get("kind") or "").strip().lower()
+    if kind == "custom":
+        return f"custom:{str(destination.get('folder_id') or destination.get('id') or '').strip()}"
+    return f"{kind}:{' '.join(str(destination.get('ref_key') or '').split())}"
+
+
+async def remember_record_grouping(
+    db: Any, destination: dict[str, Any], grouping: str
+) -> None:
+    """Store the folder's last-used grouping (pre-selected on the next upload)."""
+    key = record_grouping_key(destination)
+    if key.endswith(":"):
+        return
+    coll = getattr(db, "receipt_record_groupings", None)
+    if coll is None:
+        return
+    await coll.update_one(
+        {"_id": key},
+        {"$set": {"grouping": normalize_record_grouping(grouping), "updated_at": utcnow()}},
+        upsert=True,
+    )
+
+
+async def list_record_groupings(db: Any) -> dict[str, str]:
+    """``{"item:Diesel": "year", "custom:<id>": "flat", …}``."""
+    coll = getattr(db, "receipt_record_groupings", None)
+    if coll is None:
+        return {}
+    try:
+        rows = await coll.find({}, {"grouping": 1}).to_list(length=None)
+    except Exception:
+        return {}
+    return {
+        str(r.get("_id")): normalize_record_grouping(r.get("grouping"))
+        for r in rows
+        if r.get("_id")
+    }
+
+
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _HEX24 = re.compile(r"^[0-9a-f]{24}$", re.IGNORECASE)
 
@@ -1026,6 +1122,9 @@ async def list_record_destinations(db: Any) -> dict[str, Any]:
         "suppliers": suppliers,
         "separate": separate,
         "custom": customs,
+        # Last grouping each folder was uploaded with (absent = month).
+        "groupings": await list_record_groupings(db),
+        "default_grouping": DEFAULT_RECORD_GROUPING,
     }
 
 
@@ -1184,6 +1283,7 @@ def _records_browse_rel(
     *,
     stored_name: str,
     when: datetime | None = None,
+    grouping: str = DEFAULT_RECORD_GROUPING,
 ) -> str:
     day = when or utcnow()
     if day.tzinfo is None:
@@ -1202,9 +1302,16 @@ def _records_browse_rel(
             _folder_segment(dest.get("slug") or dest.get("ref_key") or "untitled")
         ]
     slug_path = "/".join(path_slugs)
-    year, month = f"{day.year:04d}", f"{day.month:02d}"
+    mode = normalize_record_grouping(grouping)
+    year, month, dd = f"{day.year:04d}", f"{day.month:02d}", f"{day.day:02d}"
+    period = {
+        "day": f"{year}/{month}/{dd}/",
+        "month": f"{year}/{month}/",
+        "year": f"{year}/",
+        "flat": "",
+    }[mode]
     return (
-        f"records/{disk_kind}/{slug_path}/{year}/{month}/"
+        f"records/{disk_kind}/{slug_path}/{period}"
         f"{safe_name(Path(stored_name).name)}"
     )
 
@@ -1220,12 +1327,15 @@ async def store_record_file_bytes(
     note: str = "",
     claimed_content_type: str | None = None,
     file_date: date | datetime | str | None = None,
+    grouping: str = DEFAULT_RECORD_GROUPING,
 ) -> dict[str, Any]:
     """Validate, store under ``files/``, materialize under ``records/…``, index.
 
-    ``file_date`` controls the browse ``YYYY/MM`` folder (backlog). ``uploaded_at``
-    remains the real upload timestamp.
+    ``file_date`` + ``grouping`` pick the browse folder (``YYYY/MM/DD``,
+    ``YYYY/MM``, ``YYYY`` or none). ``uploaded_at`` remains the real upload
+    timestamp; ``file_date`` is always kept as information.
     """
+    mode = normalize_record_grouping(grouping, strict=True)
     ensure_records_workspace(base)
     try:
         checked = validate_receipt_upload(
@@ -1259,7 +1369,7 @@ async def store_record_file_bytes(
     filed_on = parse_record_file_date(file_date)
     filed_at = datetime(filed_on.year, filed_on.month, filed_on.day, tzinfo=UTC)
     browse_rel = _records_browse_rel(
-        destination, stored_name=stored_name, when=filed_at
+        destination, stored_name=stored_name, when=filed_at, grouping=mode
     )
     browse_abs = attachments_root(base) / Path(*browse_rel.split("/"))
 
@@ -1291,6 +1401,7 @@ async def store_record_file_bytes(
         "path": browse_rel,
         "note": note_clean,
         "file_date": file_date_iso,
+        "grouping": mode,
     }
     meta = {
         "id": file_id,
@@ -1375,8 +1486,11 @@ async def move_record_files(
         if not stored_name:
             skipped += 1
             continue
+        # A file keeps the grouping it was filed with (moving / re-dating
+        # never re-groups it).
+        mode = record_grouping_of(rec)
         new_rel = _records_browse_rel(
-            destination, stored_name=stored_name, when=filed
+            destination, stored_name=stored_name, when=filed, grouping=mode
         )
         new_abs = root / Path(*new_rel.split("/"))
         old_rel = str(rec.get("path") or "").replace("\\", "/").lstrip("/")
@@ -1420,6 +1534,7 @@ async def move_record_files(
             "path": new_rel,
             "note": note_clean,
             "file_date": file_date_iso,
+            "grouping": mode,
         }
         # Preserve bridge flags if present
         if rec.get("from_approved"):
@@ -1511,6 +1626,7 @@ def _serialize_record_file_row(
             "path": rec.get("path") or "",
             "note": rec.get("note") or "",
             "file_date": rec.get("file_date") or None,
+            "grouping": record_grouping_of(rec),
             "from_approved": bool(rec.get("from_approved")),
         },
     }
@@ -1749,6 +1865,75 @@ async def list_record_months(
     return out
 
 
+async def list_record_periods(
+    db: Any,
+    *,
+    kind: str = "",
+    ref_key: str = "",
+    folder_id: str = "",
+    include_subfolders: bool = False,
+    include_approved: bool = True,
+) -> list[dict[str, Any]]:
+    """Every (grouping, period) bucket in a destination with count + bytes.
+
+    ``period_key`` is ``YYYY-MM-DD`` for day, ``YYYY-MM`` for month, ``YYYY``
+    for year, ``""`` for flat, and ``unknown`` for dated modes without a usable
+    date. Drives the Folder → Year → Month → Day browse, where each file sits
+    at the level of the grouping it was filed with.
+    """
+    query = await _record_scope_query(
+        db,
+        kind=kind,
+        ref_key=ref_key,
+        folder_id=folder_id,
+        include_subfolders=include_subfolders,
+    )
+    docs = await db.receipt_files.find(
+        query,
+        {"record.file_date": 1, "record.grouping": 1, "uploaded_at": 1, "size": 1},
+    ).to_list(length=None)
+    buckets: dict[tuple[str, str], dict[str, int]] = {}
+
+    def _add(doc: dict[str, Any], size: Any, mode: str) -> None:
+        if mode == "flat":
+            key = ""
+        else:
+            day = _effective_record_day(doc)
+            if day is None:
+                key = "unknown"
+            elif mode == "day":
+                key = day.strftime("%Y-%m-%d")
+            elif mode == "year":
+                key = day.strftime("%Y")
+            else:
+                key = day.strftime("%Y-%m")
+        row = buckets.setdefault((mode, key), {"file_count": 0, "total_size": 0})
+        row["file_count"] += 1
+        row["total_size"] += int(size or 0)
+
+    seen: set[str] = set()
+    for doc in docs:
+        seen.add(str(doc.get("_id") or ""))
+        _add(doc, doc.get("size"), record_grouping_of(doc))
+
+    kind_key = (kind or "").strip().lower()
+    rk = " ".join((ref_key or "").split())
+    if include_approved and kind_key in {"item", "supplier"} and rk and not folder_id:
+        bridged = await _approved_bridge_files(
+            db, kind=kind_key, ref_key=rk, limit=2_000, exclude_ids=seen
+        )
+        for row in bridged:
+            _add(row, row.get("size"), DEFAULT_RECORD_GROUPING)
+
+    order = {g: i for i, g in enumerate(RECORD_GROUPINGS)}
+    return [
+        {"grouping": mode, "period_key": key, **stats}
+        for (mode, key), stats in sorted(
+            buckets.items(), key=lambda kv: (order.get(kv[0][0], 9), kv[0][1])
+        )
+    ]
+
+
 async def list_record_files(
     db: Any,
     *,
@@ -1763,7 +1948,9 @@ async def list_record_files(
     exclude_ids: set[str] | None = None,
     include_approved: bool = True,
     include_subfolders: bool = False,
+    grouping: str | list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """Files in a destination; *grouping* (``"month,day"``) limits by mode."""
     query = await _record_scope_query(
         db,
         kind=kind,
@@ -1771,6 +1958,14 @@ async def list_record_files(
         folder_id=folder_id,
         include_subfolders=include_subfolders,
     )
+    groupings = _parse_grouping_filter(grouping)
+    if groupings:
+        query["$and"] = list(query.get("$and") or []) + [
+            _grouping_mongo_clause(groupings)
+        ]
+        # Approved chase receipts bridged into Items/Suppliers browse by month.
+        if DEFAULT_RECORD_GROUPING not in groupings:
+            include_approved = False
     kind_key = (kind or "").strip().lower()
     fid = (folder_id or "").strip()
     rk = " ".join((ref_key or "").split())
@@ -1921,6 +2116,7 @@ async def build_records_pack(
     q: str = "",
     date_from: date | datetime | None = None,
     date_to: date | datetime | None = None,
+    grouping: str | list[str] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """ZIP Records filings — pages through matches (no hard file-count ceiling)."""
     ensure_records_workspace(base)
@@ -1947,6 +2143,7 @@ async def build_records_pack(
                 limit=page,
                 offset=offset,
                 include_approved=True,
+                grouping=grouping,
             )
             if not rows:
                 break

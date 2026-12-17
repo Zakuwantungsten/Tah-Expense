@@ -425,7 +425,7 @@ def test_duplicate_review_context_facets_dropdown_when_many(qapp=None):
     # Many descriptions → one searchable dropdown, no sideways chip strip.
     combo = dlg_many._facet_combos["description"]
     assert combo.summary_text() == "All 10 descriptions"
-    rows = [combo.model().item(r).text() for r in range(1, combo.model().rowCount())]
+    rows = [combo.model().item(r).text() for r in range(combo._first, combo.model().rowCount())]
     assert len(rows) == 10
     assert any(t.startswith("UNIQUE DESCRIPTION 09") and t.endswith("1") for t in rows)
     # Items (3 values) stay chips.

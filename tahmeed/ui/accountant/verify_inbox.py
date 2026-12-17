@@ -361,6 +361,20 @@ def _short_name(name: str) -> str:
 
 # ── Filter toolbar ─────────────────────────────────────────────────────────────
 
+def proof_chip_text(analysis: Optional[dict]) -> Tuple[str, str]:
+    """``("Proof 96% · 3 not linked", tone)`` for the Verify filter bar."""
+    if not analysis:
+        return "", "grey"
+    if not analysis.get("payments"):
+        return "Proof · no chat export", "grey"
+    t = analysis.get("totals") or {}
+    cov = t.get("coverage")
+    n = int(t.get("rows_not_linked") or 0) + int(t.get("payments_not_linked") or 0)
+    pct = "—" if cov is None else f"{round(float(cov) * 100)}%"
+    tail = " · all linked" if n == 0 else f" · {n} not linked"
+    return f"Proof {pct}{tail}", "green" if n == 0 else "amber"
+
+
 class _FilterBar(QFrame):
     filter_changed   = Signal()
     approve_selected = Signal()
@@ -442,6 +456,19 @@ class _FilterBar(QFrame):
         clear_btn = _btn("Clear", "mdi.filter-remove-outline", primary=False)
         clear_btn.clicked.connect(self.clear_filters)
         hl.addWidget(clear_btn)
+
+        # Proof coverage of the picked day (D1: shown, never blocks verify).
+        from tahmeed.ui.accountant.proof import style as proof_style
+        from tahmeed.ui.accountant.proof.events import proof_events
+
+        self._proof_chip = proof_style.chip("", "grey")
+        self._proof_chip.setToolTip("Payment proof of this day (WhatsApp ↔ register) — "
+                                    "for information, verify is not blocked")
+        self._proof_chip.hide()
+        self._proof_token = 0
+        hl.addWidget(self._proof_chip)
+        self._date_cb.currentIndexChanged.connect(self._update_proof_chip)
+        proof_events.changed.connect(lambda *_: self._update_proof_chip())
 
         hl.addStretch()
 
@@ -638,6 +665,35 @@ class _FilterBar(QFrame):
         if token is None:
             token = _DATE_ALL
         return _resolve_date_filter(str(token))
+
+    def _update_proof_chip(self, *_args) -> None:
+        self._proof_token += 1
+        token = self._proof_token
+        try:
+            day = date.fromisoformat(self.date_token())
+        except ValueError:
+            self._proof_chip.hide()
+            return
+        from tahmeed.ui.async_utils import schedule_coro
+
+        schedule_coro(self._load_proof_chip(day, token))
+
+    async def _load_proof_chip(self, day: date, token: int) -> None:
+        from tahmeed.services import proof_service
+        from tahmeed.ui.accountant.proof import style as proof_style
+
+        try:
+            analysis = await proof_service.get_analysis(day, day)
+        except Exception:  # noqa: BLE001 — proof is optional here
+            analysis = None
+        if token != self._proof_token:
+            return
+        text, tone = proof_chip_text(analysis)
+        if not text:
+            self._proof_chip.hide()
+            return
+        proof_style.set_chip(self._proof_chip, text, tone)
+        self._proof_chip.show()
 
     def date_token(self) -> str:
         token = self._date_cb.currentData()

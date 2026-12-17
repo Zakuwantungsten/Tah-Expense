@@ -56,6 +56,7 @@ _SECTIONS: list[tuple[Optional[str], list[tuple]]] = [
         ("drafts",          "Drafts",            "mdi.file-document-edit-outline",   {"badge": True}),
         ("saved",           "Saved",             "mdi.content-save-outline",         {"badge": True}),
         ("day_issues",      "Day Issues",        "mdi.alert-decagram-outline",       {"badge": True}),
+        ("proof",           "Proof",             "mdi.shield-check-outline",         {"badge": True}),
         ("table",           "Table",             "mdi.table-large",                  {}),
         ("browse",          "Browse",            "mdi.magnify",                      {}),
         ("master_expenses", "Master Expenses",   "mdi.table-multiple",               {}),
@@ -754,6 +755,16 @@ class SidebarWidget(QFrame):
     def set_day_issues_badge(self, count: int) -> None:
         if "day_issues" in self._items:
             self._items["day_issues"].set_badge(count)
+
+    def set_proof_badge(self, count: int) -> None:
+        """High checks of the register date on the Payment Proof page."""
+        item = self._items.get("proof")
+        if item is None:
+            return
+        lbl = getattr(item, "_badge_lbl", None)
+        if lbl is not None and "#B91C1C" not in lbl.styleSheet():
+            lbl.setStyleSheet(lbl.styleSheet().replace(_RED, "#B91C1C"))  # canvas red
+        item.set_badge(count)
 
     def set_receipt_storage_badge(self, count: int) -> None:
         """Red counter when the receipt disk is unavailable (0 hides)."""

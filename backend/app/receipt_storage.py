@@ -39,7 +39,36 @@ def normalize_directory(raw: str | Path) -> Path:
     return path
 
 
+# Every file open / upload resolves the storage folder; cache the DB lookup
+# briefly per worker so opening a file is not slowed by an extra query.
+# Changes made through this worker invalidate immediately; other workers pick
+# them up within the TTL.
+_OVERRIDE_TTL_S = 15.0
+_override_cache: dict[int, tuple[float, Path | None, Any]] = {}
+
+
+def invalidate_override_cache() -> None:
+    _override_cache.clear()
+
+
 async def load_override_path(db: Any) -> Path | None:
+    import time
+    import weakref
+
+    now = time.monotonic()
+    hit = _override_cache.get(id(db))
+    if hit is not None and now - hit[0] < _OVERRIDE_TTL_S and hit[2]() is db:
+        return hit[1]
+    result = await _load_override_path_uncached(db)
+    try:
+        ref = weakref.ref(db)
+    except TypeError:  # not weak-referenceable → never cache
+        return result
+    _override_cache[id(db)] = (now, result, ref)
+    return result
+
+
+async def _load_override_path_uncached(db: Any) -> Path | None:
     try:
         doc = await db.system_settings.find_one({"key": SETTING_KEY})
     except Exception:

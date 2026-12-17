@@ -81,6 +81,9 @@ async def find_conflicts(db: Any) -> list[dict[str, Any]]:
 
 
 async def create_indexes(db: Any) -> None:
+    from ..chat_evidence.store import create_chat_evidence_indexes
+
+    await create_chat_evidence_indexes(db)
     for key in UNIQUE_KEYS:
         name = "uniq_" + "_".join(key.fields)
         await db[key.collection].create_index(

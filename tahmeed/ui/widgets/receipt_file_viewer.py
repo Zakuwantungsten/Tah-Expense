@@ -23,8 +23,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tahmeed.services.receipt_file_cache import get_receipt_file, row_hints
 from tahmeed.services.receipt_chase_service import (
-    fetch_receipt_file_bytes,
     fetch_receipt_file_meta,
 )
 
@@ -114,13 +114,32 @@ class ReceiptFileViewer(QDialog):
         *,
         file_id: str,
         title_hint: str = "",
+        loader: Any = None,
+        open_other_externally: bool = False,
+        row: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(parent)
         self._file_id = (file_id or "").strip()
+        # Listing row (size / sha256 / name / type): lets the viewer show the
+        # file name at once, request every piece in parallel, and verify the
+        # local archive copy — no separate meta round trip first.
+        self._row = dict(row or {})
+        self._closed = False
+        self._from_cache = False
+        self._got = 0
+        self._t0 = 0.0
+        self._last_paint = 0.0
+        # Files with no in-app preview (Excel, Word, …) go straight to the system app.
+        self._open_other = bool(open_other_externally)
+        # Optional ``async loader(file_id) -> (meta, bytes, headers)`` for
+        # files that are not inbox receipts (e.g. Payment Proof chat files).
+        self._loader = loader
         self._meta: dict[str, Any] = {}
         self._bytes: bytes = b""
         self._content_type = "application/octet-stream"
-        self._filename = title_hint or "Receipt"
+        self._filename = (
+            title_hint or str(self._row.get("original_filename") or "") or "Receipt"
+        )
         self._temp_dir = QTemporaryDir()
         self._temp_path: Path | None = None
         self._pdf_doc = None
@@ -209,24 +228,93 @@ class ReceiptFileViewer(QDialog):
         actions.addWidget(close_btn)
         root.addLayout(actions)
 
+        self.finished.connect(lambda *_: setattr(self, "_closed", True))
+        if self._filename:
+            self._header.setText(self._filename)
         if not self._file_id:
             self._msg.setText("No file id.")
             return
         asyncio.ensure_future(self._load())
 
-    async def _load(self) -> None:
-        try:
-            self._meta = await fetch_receipt_file_meta(self._file_id)
-            self._filename = str(
-                self._meta.get("original_filename") or self._filename or "file"
+    def _on_bytes(self, n: int) -> None:
+        import time
+
+        self._got += int(n or 0)
+        now = time.monotonic()
+        if now - self._last_paint < 0.08 or self._closed:
+            return
+        self._last_paint = now
+        total = int(self._row.get("size") or 0)
+        speed = self._got / max(0.05, now - self._t0)
+        mb = 1024 * 1024
+        if total > 0:
+            pct = min(100, int(self._got * 100 / total))
+            self._msg.setText(
+                f"Downloading… {pct}%\n{self._got / mb:.1f} of {total / mb:.1f} MB"
+                f" · {speed / mb:.1f} MB/s"
             )
-            self._content_type = str(self._meta.get("content_type") or "")
-            if not self._meta.get("file_present", True):
-                self._header.setText(self._filename)
-                self._sub.setText("Indexed on the server but the file bytes are missing.")
-                self._msg.setText("File missing on disk.")
-                return
-            payload, headers = await fetch_receipt_file_bytes(self._file_id)
+        else:
+            self._msg.setText(
+                f"Downloading… {self._got / mb:.1f} MB · {speed / mb:.1f} MB/s"
+            )
+
+    async def _fill_meta_later(self, task: "asyncio.Task[Any]") -> None:
+        """Status / linked rows line — fetched beside the bytes, never blocks."""
+        try:
+            meta = dict(await task or {})
+        except Exception:
+            return
+        if self._closed:
+            return
+        self._meta = {**meta, **self._meta}
+        self._update_sub()
+
+    def _update_sub(self) -> None:
+        status = str(self._meta.get("inbox_status") or "")
+        size = int(self._meta.get("size") or len(self._bytes) or 0)
+        txs = self._meta.get("transaction_ids") or []
+        self._sub.setText(
+            f"{self._content_type or 'unknown type'} · {size:,} bytes"
+            + (f" · {status}" if status else "")
+            + (f" · linked rows: {len(txs)}" if txs else "")
+            + (" · from this PC" if self._from_cache else "")
+        )
+
+    async def _load(self) -> None:
+        import time
+
+        self._from_cache = False
+        meta_task: asyncio.Task[Any] | None = None
+        try:
+            if self._loader is not None:
+                meta, payload, headers = await self._loader(self._file_id)
+                self._meta = dict(meta or {})
+                self._filename = str(
+                    self._meta.get("original_filename") or self._filename or "file"
+                )
+                self._content_type = str(self._meta.get("content_type") or "")
+                if not self._meta.get("file_present", True):
+                    self._header.setText(self._filename)
+                    self._sub.setText(
+                        "Indexed on the server but the file bytes are missing."
+                    )
+                    self._msg.setText("File missing on disk.")
+                    return
+            else:
+                # Bytes first (local archive, else all pieces in parallel);
+                # the status line is fetched alongside and filled in later.
+                meta_task = asyncio.ensure_future(
+                    fetch_receipt_file_meta(self._file_id)
+                )
+                self._content_type = str(self._row.get("content_type") or "")
+                self._t0 = time.monotonic()
+                payload, headers = await get_receipt_file(
+                    self._file_id,
+                    on_bytes=self._on_bytes,
+                    should_cancel=lambda: self._closed,
+                    **row_hints(self._row),
+                )
+                self._from_cache = headers.get("cached") == "1"
             self._bytes = payload
             hdr_type = _normalize_mime(headers.get("content_type") or "")
             if hdr_type and hdr_type != "application/octet-stream":
@@ -234,24 +322,32 @@ class ReceiptFileViewer(QDialog):
             if headers.get("filename"):
                 self._filename = headers["filename"]
         except Exception as exc:
+            if meta_task is not None:
+                meta_task.cancel()
+            if self._closed:
+                return
             self._header.setText(self._filename)
             self._sub.setText("")
-            self._msg.setText(f"Could not open receipt:\n{exc}")
+            code = str(getattr(exc, "code", "") or "")
+            if code == "file_missing":
+                self._sub.setText("Indexed on the server but the file bytes are missing.")
+                self._msg.setText("File missing on disk.")
+            else:
+                self._msg.setText(f"Could not open receipt:\n{exc}")
+            return
+        if self._closed:
+            if meta_task is not None:
+                meta_task.cancel()
             return
 
-        status = str(self._meta.get("inbox_status") or "")
-        size = int(self._meta.get("size") or len(self._bytes) or 0)
-        txs = self._meta.get("transaction_ids") or []
         self.setWindowTitle(f"Receipt — {self._filename}")
         self._header.setText(self._filename)
-        self._sub.setText(
-            f"{self._content_type or 'unknown type'} · {size:,} bytes"
-            + (f" · {status}" if status else "")
-            + (f" · linked rows: {len(txs)}" if txs else "")
-        )
+        self._update_sub()
         self._open_ext_btn.setEnabled(True)
         self._print_btn.setEnabled(True)
         self._render()
+        if meta_task is not None:
+            asyncio.ensure_future(self._fill_meta_later(meta_task))
 
     def _ensure_temp_file(self) -> Path | None:
         if self._temp_path and self._temp_path.is_file():
@@ -314,6 +410,14 @@ class ReceiptFileViewer(QDialog):
             self._stack.setCurrentIndex(3)
             return
 
+        if self._open_other:
+            self._generic.setText(
+                f"Opened in the system app:\n\n{self._filename}\n\n"
+                f"Click Open externally to open it again."
+            )
+            self._stack.setCurrentIndex(3)
+            self._open_externally()
+            return
         self._generic.setText(
             f"No in-app preview for this file type.\n\n"
             f"{self._filename}\n{self._content_type or 'application/octet-stream'}\n\n"
@@ -454,13 +558,19 @@ class ReceiptFileViewer(QDialog):
 
 
 def open_receipt_viewer(
-    parent: QWidget | None, file_id: str, *, title_hint: str = ""
+    parent: QWidget | None, file_id: str, *, title_hint: str = "", loader: Any = None,
+    open_other_externally: bool = False, row: dict[str, Any] | None = None,
 ) -> ReceiptFileViewer | None:
-    """Show the modal viewer for ``file_id``. Returns None if id empty."""
+    """Show the modal viewer for ``file_id``. Returns None if id empty.
+
+    Pass the listing *row* when you have it (size / sha256): the file then
+    comes from this PC's archive or downloads as parallel pieces at once.
+    """
     fid = (file_id or "").strip()
     if not fid:
         return None
-    dlg = ReceiptFileViewer(parent, file_id=fid, title_hint=title_hint)
+    dlg = ReceiptFileViewer(parent, file_id=fid, title_hint=title_hint, loader=loader,
+                            open_other_externally=open_other_externally, row=row)
     # Keep alive while async load runs (parent may not own the dialog strongly).
     if parent is not None:
         holders: list[ReceiptFileViewer] = getattr(parent, "_receipt_viewers", None) or []

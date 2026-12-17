@@ -39,6 +39,17 @@ from tahmeed.services.receipt_records_service import (
 from tahmeed.ui.accountant.date_filters import style_calendar_popup
 from tahmeed.ui.widgets.combo_styles import with_combo_popup
 from tahmeed.ui.widgets.popup_styles import with_light_popups
+from tahmeed.ui.widgets.records_grouping import (
+    DEFAULT_GROUPING,
+    apply_grouping_to_date_edit,
+    combo_grouping,
+    grouping_label,
+    grouping_path_hint,
+    make_grouping_combo,
+    remembered_grouping,
+    set_combo_grouping,
+    upload_file_date,
+)
 from tahmeed.ui.widgets.windows_command_bar import WindowsExplorerChrome
 
 _BG = "#F0F0F0"
@@ -172,6 +183,8 @@ class UploadDestinationChoice:
     label: str = ""
     note: str = ""
     file_date: str = ""
+    # day / month / year / flat — how files are foldered inside the destination.
+    grouping: str = DEFAULT_GROUPING
 
 
 class ReceiptUploadDestinationDialog(QDialog):
@@ -195,6 +208,8 @@ class ReceiptUploadDestinationDialog(QDialog):
         self._expanded_kinds: set[str] = {"item"}
         self._content_rows: list[dict[str, Any]] = []
         self._filter = ""
+        # Last grouping per folder ("item:Diesel" → "year"), from the server.
+        self._groupings: dict[str, str] = {}
         self._destinations: dict[str, list[dict[str, Any]]] = {
             "custom": [],
             "item": [],
@@ -265,6 +280,12 @@ class ReceiptUploadDestinationDialog(QDialog):
             lambda: asyncio.ensure_future(self._new_subfolder()),
         )
         ribbon.add_sep()
+        ribbon.add_label("Group by")
+        self._grouping = make_grouping_combo(_COMBO_SS)
+        self._grouping.setFixedHeight(24)
+        self._grouping.setFixedWidth(112)
+        self._grouping.currentIndexChanged.connect(lambda *_: self._on_grouping_changed())
+        ribbon.add_widget(self._grouping)
         ribbon.add_label("File as")
         self._file_date = QDateEdit()
         self._file_date.setCalendarPopup(True)
@@ -272,9 +293,10 @@ class ReceiptUploadDestinationDialog(QDialog):
         self._file_date.setDate(QDate.currentDate())
         self._file_date.setFixedHeight(24)
         self._file_date.setStyleSheet(_RIBBON_DATE)
-        self._file_date.setToolTip("Records browse month (YYYY/MM)")
         style_calendar_popup(self._file_date)
+        self._file_date.dateChanged.connect(lambda *_: self._sync_address())
         ribbon.add_widget(self._file_date)
+        apply_grouping_to_date_edit(self._file_date, DEFAULT_GROUPING)
         ribbon.add_sep()
         ribbon.add_label("Note")
         self._note = QLineEdit()
@@ -453,6 +475,7 @@ class ReceiptUploadDestinationDialog(QDialog):
         self._save_type = None  # type: ignore[assignment]
         self._file_date = QDateEdit()
         self._file_date.setDate(QDate.currentDate())
+        self._grouping = make_grouping_combo()
         self._note = QLineEdit()
         self._status = QLabel("")
         self._dest_path = QLineEdit()
@@ -488,7 +511,9 @@ class ReceiptUploadDestinationDialog(QDialog):
                 "supplier": list(payload.get("suppliers") or []),
                 "separate": list(payload.get("separate") or []),
             }
+            self._groupings = dict(payload.get("groupings") or {})
             self._populate_tree()
+            self._apply_remembered_grouping()
             if not self._is_park():
                 self._status.setText(
                     f"Custom {len(self._destinations['custom'])} · "
@@ -669,6 +694,8 @@ class ReceiptUploadDestinationDialog(QDialog):
                 self._selected = None
             else:
                 self._selected = dict(data)
+        # Picking a folder pre-selects the mode it was last uploaded with.
+        self._apply_remembered_grouping()
         if hasattr(self, "_chrome"):
             self._chrome.set_address(self._address_text(), push_history=True)
             self._chrome.set_nav_enabled(up=self._can_go_up())
@@ -801,9 +828,12 @@ class ReceiptUploadDestinationDialog(QDialog):
         return " > ".join(parts)
 
     def _sync_address(self) -> None:
-        if not self._allow_records or self._is_park():
+        if not self._allow_records or getattr(self, "_save_type", None) is None or self._is_park():
             return
         text = self._address_text()
+        if self._selected:
+            # Show where the files land: Records > Items > Diesel › 2026 › 12
+            text += self._grouping_hint()
         self._dest_path.setText(text)
         if hasattr(self, "_chrome"):
             self._chrome.set_search_placeholder(
@@ -881,6 +911,30 @@ class ReceiptUploadDestinationDialog(QDialog):
             return
         self._filter = needle
         self._populate_tree()
+
+    # ── Group by ──────────────────────────────────────────────────────────
+
+    def _apply_remembered_grouping(self) -> None:
+        if not self._allow_records or self._selected is None:
+            return
+        set_combo_grouping(
+            self._grouping,
+            remembered_grouping(self._groupings, self._kind, self._selected),
+        )
+        self._on_grouping_changed()
+
+    def _on_grouping_changed(self) -> None:
+        if not self._allow_records:
+            return
+        apply_grouping_to_date_edit(self._file_date, combo_grouping(self._grouping))
+        self._sync_address()
+
+    def _grouping_hint(self) -> str:
+        """`` › 2026 › 12`` suffix showing where the files will land."""
+        mode = combo_grouping(self._grouping)
+        sub = grouping_path_hint(mode, self._file_date.date())
+        tail = f" › {sub.replace('/', ' › ')}" if sub else ""
+        return f"{tail}   ({grouping_label(mode)})"
 
     def _sync_folder_actions(self) -> None:
         if not self._allow_records:
@@ -1016,6 +1070,7 @@ class ReceiptUploadDestinationDialog(QDialog):
 
         self._accepting = True
         self._ok_btn.setEnabled(False)
+        mode = combo_grouping(self._grouping)
         try:
             self._choice = UploadDestinationChoice(
                 mode="records",
@@ -1024,7 +1079,8 @@ class ReceiptUploadDestinationDialog(QDialog):
                 folder_id=folder_id,
                 label=label or ref_key,
                 note=self._note.text().strip(),
-                file_date=self._file_date.date().toString("yyyy-MM-dd"),
+                file_date=upload_file_date(mode, self._file_date.date()),
+                grouping=mode,
             )
             self.accept()
         finally:

@@ -46,6 +46,11 @@ BUNDLE_MAX_FILES = 64
 _BUNDLE_MAGIC = b"TBND1\n"
 DOWNLOAD_CONNECTIONS = 6
 DOWNLOAD_SEGMENT = 4 * 1024 * 1024
+# Viewer "swarm": with the size known up front every piece is requested at
+# once (no probe request first). Pieces are at least this big — below it the
+# per-request latency costs more than the parallelism wins.
+SWARM_CONNECTIONS = 8
+SWARM_MIN_PIECE = 256 * 1024
 # Progress granularity while a chunk is on the wire.
 _SLICE = 256 * 1024
 _MAX_ATTEMPTS = 5
@@ -729,13 +734,30 @@ async def download_segmented(
     connections: int = DOWNLOAD_CONNECTIONS,
     segment: int = DOWNLOAD_SEGMENT,
     semaphore: asyncio.Semaphore | None = None,
+    size_hint: int = 0,
 ) -> tuple[bytes, dict[str, str]]:
     """GET *path* as parallel ``Range`` segments when the server allows it.
 
     Returns ``(body, headers)`` where headers carry ``content-type``,
     ``content-disposition`` and ``content-length`` of the whole file.
     ``semaphore`` lets several downloads share one connection budget.
+
+    With *size_hint* (the file size from a listing) all pieces go out at
+    once — torrent-style — instead of probing with the first piece. If the
+    server disagrees about the size or ignores ``Range``, it falls back to
+    the probe path.
     """
+    if size_hint and size_hint > 0:
+        try:
+            return await _download_swarm(
+                path,
+                int(size_hint),
+                on_bytes=on_bytes,
+                should_cancel=should_cancel,
+                semaphore=semaphore,
+            )
+        except _SwarmMismatch:
+            pass  # stale size / no Range support → classic path below
     sem = semaphore or asyncio.Semaphore(max(1, int(connections)))
 
     def _cancelled() -> None:
@@ -801,6 +823,88 @@ async def download_segmented(
     return bytes(buf), head
 
 
+class _SwarmMismatch(Exception):
+    """Server reply does not fit the size hint (or ignored ``Range``)."""
+
+
+def swarm_plan(total: int, *, connections: int = SWARM_CONNECTIONS) -> list[tuple[int, int]]:
+    """Inclusive ``(start, end)`` pieces for a *total*-byte file."""
+    if total <= 0:
+        return []
+    piece = max(SWARM_MIN_PIECE, -(-total // max(1, connections)))
+    piece = min(piece, DOWNLOAD_SEGMENT)
+    piece = -(-piece // 65536) * 65536  # 64 KiB aligned
+    return [(start, min(total, start + piece) - 1) for start in range(0, total, piece)]
+
+
+async def _download_swarm(
+    path: str,
+    total: int,
+    *,
+    on_bytes: Callable[[int], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    semaphore: asyncio.Semaphore | None = None,
+) -> tuple[bytes, dict[str, str]]:
+    pieces = swarm_plan(total)
+    sem = semaphore or asyncio.Semaphore(SWARM_CONNECTIONS)
+    buf = bytearray(total)
+    head: dict[str, str] = {}
+
+    def _cancelled() -> None:
+        if should_cancel is not None and should_cancel():
+            raise InterruptedError("Download cancelled")
+
+    async def _piece(start: int, end: int) -> None:
+        want = end - start + 1
+        delay = 1.0
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            async with sem:
+                _cancelled()
+                try:
+                    res = await _get_range(path, start, end)
+                except BaseException as exc:
+                    if isinstance(exc, ApiError) and exc.status_code == 416:
+                        raise _SwarmMismatch() from None  # file is smaller
+                    if attempt >= _MAX_ATTEMPTS or not _retryable(exc):
+                        raise
+                else:
+                    parsed = _parse_content_range(res.headers.get("content-range") or "")
+                    if res.status_code != 206 or parsed is None or parsed[2] != total:
+                        raise _SwarmMismatch()
+                    if len(res.content) != want:
+                        if attempt >= _MAX_ATTEMPTS:
+                            raise ApiConnectionError(
+                                "Download segment came back incomplete",
+                                code="short_segment",
+                            )
+                    else:
+                        buf[start : end + 1] = res.content
+                        if not head:
+                            head["content-type"] = (
+                                res.headers.get("content-type")
+                                or "application/octet-stream"
+                            )
+                            head["content-disposition"] = (
+                                res.headers.get("content-disposition") or ""
+                            )
+                        if on_bytes is not None:
+                            on_bytes(want)
+                        return
+            await _sleep(delay)
+            delay = min(delay * 2, 15.0)
+
+    tasks = [asyncio.create_task(_piece(a, b)) for a, b in pieces]
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    failure = next((t.exception() for t in done if t.exception() is not None), None)
+    if failure is not None:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        raise failure
+    head["content-length"] = str(total)
+    return bytes(buf), head
+
+
 def staged_form(upload_ids: list[str]) -> str:
     import json
 
@@ -813,6 +917,7 @@ __all__ = [
     "TransferProgress",
     "TransferSnapshot",
     "download_segmented",
+    "swarm_plan",
     "format_transfer_progress",
     "progress_bar_values",
     "stage_files",

@@ -96,15 +96,37 @@ def test_searchable_filters_rows_by_substring() -> None:
     combo.showPopup()
     combo._apply_row_filter("fuel")
     view = combo.view()
+    # Row 1 is the "Select all N matching" action row of searchable lists.
     assert view.isRowHidden(0)  # Select… hidden while filtering
-    assert view.isRowHidden(1)  # Parking Fee
-    assert not view.isRowHidden(2)  # Fuel Diesel
-    assert view.isRowHidden(3)  # Toll Gate
+    assert view.isRowHidden(2)  # Parking Fee
+    assert not view.isRowHidden(3)  # Fuel Diesel
+    assert view.isRowHidden(4)  # Toll Gate
     combo._apply_row_filter("")
     assert not view.isRowHidden(0)
-    assert not view.isRowHidden(1)
+    assert view.isRowHidden(1)  # no search: no bulk row
     assert not view.isRowHidden(2)
     assert not view.isRowHidden(3)
+    assert not view.isRowHidden(4)
+    combo._block_hide_until = monotonic() - 1
+    combo.hidePopup()
+    assert _app is not None
+
+
+def test_searchable_select_all_matching_ticks_only_matches() -> None:
+    """Search, then tick every match at once (and untick them again)."""
+    _app = QApplication.instance() or QApplication([])
+    combo = CheckableMultiCombo("All", noun_plural="descriptions", searchable=True)
+    combo.set_options(["DIESEL 100LTRS", "DIESEL 80LTRS", "TOLL GATE"], emit=False)
+    combo.showPopup()
+    combo._on_search_edited("diesel")
+    view = combo.view()
+    assert not view.isRowHidden(1)
+    assert "2 matching" in combo.model().item(1).text()
+    combo.select_matching()
+    assert sorted(combo.selected_values()) == ["DIESEL 100LTRS", "DIESEL 80LTRS"]
+    assert combo.model().item(1).text().startswith("✕")
+    combo.select_matching()
+    assert combo.selected_values() == []
     combo._block_hide_until = monotonic() - 1
     combo.hidePopup()
     assert _app is not None

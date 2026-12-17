@@ -817,6 +817,7 @@ async def execute(command: str, cadence: str = "daily") -> None:
                     archive = await create_local_backup(settings, db, cadence)
                     print(f"Created local {cadence} backup: {archive}")
                 if command in {"retry", "all"}:
+                    from ..chat_evidence.store import retry_pending_chat_file_backups
                     from ..receipt_backup import retry_pending_receipt_backups
 
                     print(f"Uploaded {await upload_pending(settings, db)} backup(s).")
@@ -824,6 +825,11 @@ async def execute(command: str, cadence: str = "daily") -> None:
                         "Uploaded "
                         f"{await retry_pending_receipt_backups(settings, db, limit=None)} "
                         "receipt file(s)."
+                    )
+                    print(
+                        "Uploaded "
+                        f"{await retry_pending_chat_file_backups(settings, db, limit=None)} "
+                        "chat evidence file(s)."
                     )
                 if command in {"prune", "all"}:
                     print(f"Pruned {await prune(settings, db)} backup(s).")

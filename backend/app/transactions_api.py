@@ -789,10 +789,14 @@ async def smart_search(
     truck: str = "",
     date_from: date | None = None,
     date_to: date | None = None,
+    descriptions: list[str] = Query(default=[]),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=2000),
 ) -> dict:
     """Browse Smart Search — AND of contains-filters across every register day.
+
+    ``descriptions`` (repeat the parameter): exact descriptions picked from
+    the list; a row matches any of them.
 
     ``summary`` (match count, distinct days, TZS / USD totals) is computed for
     the first page only; scroll pages reuse the client's copy.
@@ -804,6 +808,7 @@ async def smart_search(
         truck=truck,
         date_from=date_from,
         date_to=date_to,
+        descriptions=descriptions,
     )
     if not smart_search_has_filters(**filters):
         raise ApiError(
@@ -969,7 +974,9 @@ async def search_descriptions(
     _actor: RegisterActor,
     prefix: str = "",
     limit: int = Query(12, ge=1, le=5000),
+    verified: bool = False,
 ) -> dict:
+    """Distinct descriptions by use; ``verified``: only those of verified rows."""
     value = (prefix or "").strip()
     cache: dict[int, tuple[float, list[str]]] | None = None
     if not value:
@@ -978,14 +985,15 @@ async def search_descriptions(
         if cache is None:
             cache = {}
             request.app.state.all_descriptions_cache = cache
-        hit = cache.get(limit)
+        hit = cache.get((limit, True) if verified else limit)
         if hit is not None and time.monotonic() - hit[0] < _ALL_DESCRIPTIONS_TTL_S:
             return {"items": list(hit[1]), "total": len(hit[1])}
     pipeline: list[dict[str, Any]] = [
-        {"$match": {"description": {"$type": "string", "$ne": ""}}},
+        {"$match": {"description": {"$type": "string", "$ne": ""},
+                    **({"verified": True, **BROWSE_VISIBLE_MATCH} if verified else {})}},
         {
             "$group": {
-                "_id": {"$toUpper": "$description"},
+                "_id": {"$toUpper": {"$trim": {"input": "$description"}}},
                 "n": {"$sum": 1},
             }
         },
@@ -1004,7 +1012,7 @@ async def search_descriptions(
     items = [str(doc.get("_id") or "").strip() for doc in docs if doc.get("_id")]
     items = [name for name in items if name]
     if cache is not None:
-        cache[limit] = (time.monotonic(), list(items))
+        cache[(limit, True) if verified else limit] = (time.monotonic(), list(items))
     return {"items": items, "total": len(items)}
 
 

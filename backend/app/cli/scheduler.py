@@ -13,6 +13,8 @@ from pymongo import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError
 
 from ..config import Settings, get_settings
+from ..chat_evidence.scan_jobs import scan_pending
+from ..chat_evidence.store import retry_pending_chat_file_backups
 from ..receipt_backup import retry_pending_receipt_backups
 from ..receipt_ops import flush_pending_rematerialize, send_receipt_reminders
 from ..receipt_storage import resolve_attachments_directory
@@ -204,6 +206,13 @@ async def execute_slot(settings: Settings, db: Any, slot: ScheduleSlot) -> None:
     else:
         await upload_pending(settings, db)
         await retry_pending_receipt_backups(settings, db)
+        await retry_pending_chat_file_backups(settings, db)
+        try:
+            # Files whose upload-time scan was cut short (restart); a few
+            # per pass so the backup lock is not held for long.
+            await scan_pending(settings, db, limit=5)
+        except Exception:
+            pass
         await send_receipt_reminders(settings, db)
         try:
             await refresh_storage_health(settings, db, force=True)

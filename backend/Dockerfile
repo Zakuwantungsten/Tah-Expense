@@ -18,7 +18,8 @@ RUN set -eux; \
     echo "deb [signed-by=/etc/apt/keyrings/mongodb-server.gpg] https://repo.mongodb.org/apt/debian bookworm/mongodb-org/${MONGODB_REPO_SERIES} main" \
       > /etc/apt/sources.list.d/mongodb-org.list; \
     apt-get update; \
-    apt-get install -y --no-install-recommends mongodb-database-tools; \
+    apt-get install -y --no-install-recommends mongodb-database-tools \
+      tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd; \
     apt-get purge -y --auto-remove curl gnupg; \
     rm -rf /var/lib/apt/lists/*
 
@@ -30,7 +31,7 @@ RUN groupadd --gid 10001 tahmeed \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY app ./app
-RUN python -m pip install --no-cache-dir .
+RUN python -m pip install --no-cache-dir ".[scan]"
 
 USER 10001:10001
 

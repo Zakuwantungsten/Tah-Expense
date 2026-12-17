@@ -70,7 +70,9 @@ async def list_record_files(
     limit: int = 200,
     offset: int = 0,
     include_subfolders: bool = False,
+    grouping: str = "",
 ) -> list[dict[str, Any]]:
+    """*grouping*: comma list of ``day,month,year,flat`` to limit by mode."""
     params: dict[str, Any] = {
         "limit": max(1, min(int(limit), 2000)),
         "offset": max(0, int(offset or 0)),
@@ -89,6 +91,8 @@ async def list_record_files(
         params["date_from"] = date_from
     if date_to:
         params["date_to"] = date_to
+    if grouping:
+        params["grouping"] = grouping
     payload = await api_client.request(
         "GET", "v1/receipts/records/files", params=params
     )
@@ -129,6 +133,33 @@ async def list_record_months(
         params["include_subfolders"] = "true"
     payload = await api_client.request(
         "GET", "v1/receipts/records/months", params=params
+    )
+    return list((payload or {}).get("items") or [])
+
+
+async def list_record_periods(
+    *,
+    kind: str = "",
+    ref_key: str = "",
+    folder_id: str = "",
+    include_subfolders: bool = False,
+) -> list[dict[str, Any]]:
+    """(``grouping``, ``period_key``, ``file_count``, ``total_size``) buckets.
+
+    ``period_key``: ``YYYY-MM-DD`` (day), ``YYYY-MM`` (month), ``YYYY`` (year),
+    ``""`` (flat) or ``unknown``.
+    """
+    params: dict[str, Any] = {}
+    if kind:
+        params["kind"] = kind
+    if ref_key:
+        params["ref_key"] = ref_key
+    if folder_id:
+        params["folder_id"] = folder_id
+    if include_subfolders:
+        params["include_subfolders"] = "true"
+    payload = await api_client.request(
+        "GET", "v1/receipts/records/periods", params=params
     )
     return list((payload or {}).get("items") or [])
 
@@ -214,6 +245,7 @@ async def upload_record_file(
     folder_id: str = "",
     note: str = "",
     file_date: str = "",
+    grouping: str = "",
 ) -> dict[str, Any]:
     """Upload a single file into a Records destination (multipart)."""
     import mimetypes
@@ -233,6 +265,7 @@ async def upload_record_file(
                 "folder_id": folder_id or "",
                 "note": note or "",
                 "file_date": (file_date or "").strip(),
+                "grouping": (grouping or "").strip(),
             },
             files=[("files", (file_path.name, handle, mime))],
         )
@@ -248,6 +281,7 @@ async def upload_record_files(
     file_date: str = "",
     on_progress: Any | None = None,
     should_cancel: Any | None = None,
+    grouping: str = "",
 ) -> dict[str, Any]:
     """Parallel chunked Records upload with live progress + all-or-nothing rollback.
 
@@ -290,6 +324,7 @@ async def upload_record_files(
             folder_id=folder_id,
             note=note,
             file_date=file_date,
+            grouping=grouping,
             progress=progress,
             should_cancel=should_cancel,
         )
@@ -323,6 +358,7 @@ async def upload_record_files(
                     # leaves a note without its companions.
                     "note": note_clean if last else "",
                     "file_date": filed,
+                    "grouping": (grouping or "").strip(),
                     "upload_ids": staged_form(group),
                 },
                 timeout=httpx.Timeout(600.0, connect=10.0),
@@ -368,6 +404,7 @@ async def upload_record_files(
         "total": len(saved_files),
         "destination": destination,
         "file_date": filed,
+        "grouping": (grouping or "").strip(),
         "note_file": note_file,
         "atomic": True,
         "bytes_total": bytes_total,
@@ -385,6 +422,7 @@ async def _upload_record_files_multipart(
     progress: Any | None = None,
     should_cancel: Any | None = None,
     concurrency: int = UPLOAD_CONCURRENCY,
+    grouping: str = "",
 ) -> dict[str, Any]:
     """Old-server fallback: one multipart POST per file (whole-file progress).
 
@@ -450,6 +488,7 @@ async def _upload_record_files_multipart(
                 folder_id=folder_id,
                 note=attach_note,
                 file_date=filed,
+                grouping=grouping,
             )
             async with lock:
                 if abort_exc is not None:
@@ -524,6 +563,7 @@ async def _upload_record_files_multipart(
             "total": len(saved_files),
             "destination": destination,
             "file_date": filed,
+            "grouping": (grouping or "").strip(),
             "note_file": note_file,
             "atomic": True,
             "bytes_total": bytes_total,
@@ -612,6 +652,7 @@ async def download_records_pack(
     q: str = "",
     date_from: str = "",
     date_to: str = "",
+    grouping: str = "",
 ) -> tuple[bytes, dict[str, str]]:
     """ZIP pack for the active Records filters (single server-built response)."""
     import httpx
@@ -626,6 +667,8 @@ async def download_records_pack(
         body["date_from"] = date_from
     if date_to:
         body["date_to"] = date_to
+    if grouping:
+        body["grouping"] = grouping
     response = await api_client.request_response(
         "POST",
         "v1/receipts/records/pack",
@@ -647,6 +690,7 @@ async def export_records_zip_fast(
     on_progress: Any | None = None,
     should_cancel: Any | None = None,
     concurrency: int = PACK_DOWNLOAD_CONCURRENCY,
+    grouping: str = "",
     batch_size: int = PACK_BATCH_SIZE,
 ) -> dict[str, Any]:
     """IDM-style pack with dynamic paging — no hard file-count ceiling.
@@ -743,6 +787,7 @@ async def export_records_zip_fast(
                     date_to=date_to,
                     limit=page,
                     offset=offset,
+                    grouping=grouping,
                 )
                 if not rows:
                     break

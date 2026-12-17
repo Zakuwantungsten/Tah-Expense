@@ -840,11 +840,17 @@ async def smart_search_page(
     truck: str = "",
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
+    descriptions: Sequence[str] = (),
     skip: int = 0,
     limit: int = 100,
 ) -> SmartSearchPage:
-    """Browse Smart Search — AND of case-insensitive contains filters, all days."""
+    """Browse Smart Search — AND of case-insensitive contains filters, all days.
+
+    ``descriptions``: exact descriptions picked from the list (any of them)."""
     params: dict = {"skip": int(skip), "limit": int(limit)}
+    picked = [str(d).strip() for d in descriptions or () if str(d).strip()]
+    if picked:
+        params["descriptions"] = picked
     for key, value in (
         ("item", item),
         ("description", description),
@@ -1168,6 +1174,16 @@ def _rebuild_desc_ranked() -> None:
     global _desc_ranked
     counts = _desc_counts or {}
     _desc_ranked = sorted(counts.keys(), key=lambda d: (-counts[d], d))
+
+
+async def get_verified_descriptions(limit: int = 5000) -> List[str]:
+    """Distinct descriptions of verified rows (all days), most used first."""
+    payload = await api_client.request(
+        "GET",
+        "v1/transactions/descriptions",
+        params={"prefix": "", "limit": int(limit), "verified": "true"},
+    )
+    return [str(n).strip() for n in payload.get("items") or [] if str(n).strip()]
 
 
 async def ensure_description_cache() -> List[str]:

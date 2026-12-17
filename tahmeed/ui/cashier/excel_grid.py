@@ -1718,6 +1718,25 @@ class DailyRegister(QWidget):
         """Reconciled / register day Simple is currently open on (or None if unset)."""
         return self._current_date
 
+    # ── Public hooks for side panels (accountant Payment Proof column) ──────
+
+    def active_table(self) -> QTableWidget:
+        """The grid currently shown (My / Parked / Skipped / Merged)."""
+        return self._table
+
+    def saved_tx_id(self, row: int) -> Optional[str]:
+        """Transaction id of a saved row of the active grid (None for typed rows)."""
+        tx_id = self._saved_ids.get(row)
+        return str(tx_id) if tx_id else None
+
+    def add_context_menu_extender(self, fn) -> None:
+        """``fn(menu, row)`` adds actions at the top of the row right-click menu."""
+        extenders = getattr(self, "_context_menu_extenders", None)
+        if extenders is None:
+            extenders = []
+            self._context_menu_extenders = extenders
+        extenders.append(fn)
+
     def navigate_to_upload(self, upload_id: str, primary_date=None) -> None:
         """Open every row of one Excel upload on the register table."""
         uid = str(upload_id or "").strip()
@@ -7813,6 +7832,9 @@ class DailyRegister(QWidget):
         sel_rows = sorted({i.row() for i in self._table.selectedIndexes()})
         saved_sel = [r for r in sel_rows if r < self._saved_count]
         deletable_sel = self._deletable_saved_rows(saved_sel)
+
+        for extend in getattr(self, "_context_menu_extenders", None) or []:
+            extend(menu, row)
 
         # Copy is always useful in Merged browse and My entry.
         menu.addAction("Copy", self._copy)

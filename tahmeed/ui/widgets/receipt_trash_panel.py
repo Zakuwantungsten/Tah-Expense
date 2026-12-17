@@ -360,15 +360,9 @@ class ReceiptTrashPanel(QWidget):
             QMessageBox.information(self, "Trash", "Select a file first.")
             return
         fid = ids[0]
-        name = next(
-            (
-                str(r.get("original_filename") or "")
-                for r in self._rows
-                if str(r.get("id") or "") == fid
-            ),
-            "",
-        )
-        open_receipt_viewer(self, fid, title_hint=name)
+        row = next((r for r in self._rows if str(r.get("id") or "") == fid), None)
+        name = str((row or {}).get("original_filename") or "")
+        open_receipt_viewer(self, fid, title_hint=name, row=row)
 
     def _context_menu(self, pos) -> None:
         index = self._table.indexAt(pos)

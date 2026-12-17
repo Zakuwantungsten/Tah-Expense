@@ -230,11 +230,13 @@ async def fetch_receipt_file_bytes(
     *,
     on_bytes: Any | None = None,
     should_cancel: Any | None = None,
+    size_hint: int = 0,
 ) -> tuple[bytes, dict[str, str]]:
     """Return raw bytes + useful headers for the shared desk viewer.
 
-    Large files come down as parallel ``Range`` segments (IDM-style);
-    ``on_bytes(n)`` is called as each segment lands.
+    Files come down as parallel ``Range`` pieces; with *size_hint* (size from
+    the listing) every piece is requested at once. ``on_bytes(n)`` is called
+    as each piece lands.
     """
     from tahmeed.services.chunked_transfer import download_segmented
 
@@ -245,6 +247,7 @@ async def fetch_receipt_file_bytes(
         f"v1/receipts/files/{fid}/open",
         on_bytes=on_bytes,
         should_cancel=should_cancel,
+        size_hint=int(size_hint or 0),
     )
     filename = ""
     disposition = headers.get("content-disposition") or ""

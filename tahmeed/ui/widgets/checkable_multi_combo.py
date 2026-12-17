@@ -32,6 +32,7 @@ QComboBox::drop-down { border: none; width: 20px; }
 )
 
 _FG = QColor("#111827")
+_BULK_KEY = "__bulk__"
 _BG = QColor("#FFFFFF")
 
 # Closed combo stays compact on the toolbar; the open list grows to the
@@ -114,6 +115,18 @@ class CheckableMultiCombo(QComboBox):
         all_item = self._make_item(all_label, "all")
         all_item.setCheckState(Qt.Checked)
         self._model.appendRow(all_item)
+        # Searchable lists get a "Select all N matching" action row (row 1),
+        # shown only while typing: search, then tick every match at once.
+        self._first = 1
+        if self._searchable:
+            bulk = QStandardItem("")
+            bulk.setFlags(Qt.ItemIsEnabled)
+            bulk.setData(_BULK_KEY, Qt.UserRole)
+            bulk.setForeground(QColor("#0077C5"))
+            bulk.setBackground(QColor("#EFF6FF"))
+            self._model.appendRow(bulk)
+            self._first = 2
+            self.view().setRowHidden(1, True)
 
         self.lineEdit().installEventFilter(self)
         self.view().viewport().installEventFilter(self)
@@ -194,8 +207,8 @@ class CheckableMultiCombo(QComboBox):
         self._search_text = ""
         self._updating = True
         try:
-            while self._model.rowCount() > 1:
-                self._model.removeRow(1)
+            while self._model.rowCount() > self._first:
+                self._model.removeRow(self._first)
             for label, key in pairs:
                 item = self._make_item(label, key)
                 if key in prev:
@@ -207,7 +220,7 @@ class CheckableMultiCombo(QComboBox):
                 self._model.item(0).setCheckState(Qt.Unchecked)
             else:
                 self._model.item(0).setCheckState(Qt.Checked)
-                for row in range(1, self._model.rowCount()):
+                for row in range(self._first, self._model.rowCount()):
                     self._model.item(row).setCheckState(Qt.Unchecked)
             self._clear_row_filter()
         finally:
@@ -365,6 +378,9 @@ class CheckableMultiCombo(QComboBox):
                 index = self.view().indexAt(event.position().toPoint())
                 if index.isValid():
                     item = self._model.itemFromIndex(index)
+                    if item is not None and item.data(Qt.UserRole) == _BULK_KEY:
+                        self.select_matching()
+                        return True
                     if item is not None and item.flags() & Qt.ItemIsUserCheckable:
                         item.setCheckState(
                             Qt.Unchecked
@@ -393,6 +409,8 @@ class CheckableMultiCombo(QComboBox):
         view = self.view()
         for row in range(self._model.rowCount()):
             view.setRowHidden(row, False)
+        if self._first > 1:
+            view.setRowHidden(1, True)  # the bulk row only shows while searching
 
     def _apply_row_filter(self, text: str) -> None:
         needle = str(text or "").strip().casefold()
@@ -400,12 +418,50 @@ class CheckableMultiCombo(QComboBox):
         # While typing, hide the All / Select… row so it cannot steal the first
         # click or keyboard focus from real matches.
         view.setRowHidden(0, bool(needle) and self._searchable)
-        for row in range(1, self._model.rowCount()):
+        for row in range(self._first, self._model.rowCount()):
             item = self._model.item(row)
             if item is None:
                 continue
             label = str(item.text() or "").casefold()
             view.setRowHidden(row, bool(needle) and needle not in label)
+        self._update_bulk_row()
+
+    def _matching_rows(self) -> List[int]:
+        """Option rows shown by the current search."""
+        view = self.view()
+        return [r for r in range(self._first, self._model.rowCount()) if not view.isRowHidden(r)]
+
+    def _update_bulk_row(self) -> None:
+        if self._first < 2:
+            return
+        rows = self._matching_rows() if self._search_text.strip() else []
+        bulk = self._model.item(1)
+        if rows and all(self._model.item(r).checkState() == Qt.Checked for r in rows):
+            bulk.setText(f"✕  Clear all {len(rows)} matching")
+        else:
+            bulk.setText(f"✓  Select all {len(rows)} matching")
+        self.view().setRowHidden(1, not rows)
+
+    def select_matching(self) -> None:
+        """Tick every option the search shows (untick them when all are ticked)."""
+        rows = self._matching_rows()
+        if not rows:
+            return
+        tick = not all(self._model.item(r).checkState() == Qt.Checked for r in rows)
+        self._updating = True
+        try:
+            for r in rows:
+                self._model.item(r).setCheckState(Qt.Checked if tick else Qt.Unchecked)
+            any_checked = any(
+                self._model.item(r).checkState() == Qt.Checked
+                for r in range(self._first, self._model.rowCount())
+            )
+            self._model.item(0).setCheckState(Qt.Unchecked if any_checked else Qt.Checked)
+        finally:
+            self._updating = False
+        self._update_bulk_row()
+        self._refresh_label()
+        self.selectionChanged.emit()
 
     def _on_item_changed(self, item: QStandardItem) -> None:
         if self._updating:
@@ -414,17 +470,18 @@ class CheckableMultiCombo(QComboBox):
         try:
             key = item.data(Qt.UserRole)
             if key == "all" and item.checkState() == Qt.Checked:
-                for row in range(1, self._model.rowCount()):
+                for row in range(self._first, self._model.rowCount()):
                     self._model.item(row).setCheckState(Qt.Unchecked)
             elif key != "all" and item.checkState() == Qt.Checked:
                 self._model.item(0).setCheckState(Qt.Unchecked)
             if not any(
                 self._model.item(row).checkState() == Qt.Checked
-                for row in range(self._model.rowCount())
+                for row in [0, *range(self._first, self._model.rowCount())]
             ):
                 self._model.item(0).setCheckState(Qt.Checked)
         finally:
             self._updating = False
+        self._update_bulk_row()
         self._refresh_label()
         self.selectionChanged.emit()
 
@@ -433,7 +490,7 @@ class CheckableMultiCombo(QComboBox):
         if self._model.item(0).checkState() == Qt.Checked:
             return []
         values: List[str] = []
-        for row in range(1, self._model.rowCount()):
+        for row in range(self._first, self._model.rowCount()):
             item = self._model.item(row)
             if item.checkState() == Qt.Checked:
                 values.append(str(item.data(Qt.UserRole)))
@@ -444,7 +501,7 @@ class CheckableMultiCombo(QComboBox):
             return self._all_label
         labels = [
             self._model.item(row).text()
-            for row in range(1, self._model.rowCount())
+            for row in range(self._first, self._model.rowCount())
             if self._model.item(row).checkState() == Qt.Checked
         ]
         if not labels:
@@ -490,12 +547,12 @@ class CheckableMultiCombo(QComboBox):
         try:
             if not want:
                 self._model.item(0).setCheckState(Qt.Checked)
-                for row in range(1, self._model.rowCount()):
+                for row in range(self._first, self._model.rowCount()):
                     self._model.item(row).setCheckState(Qt.Unchecked)
             else:
                 self._model.item(0).setCheckState(Qt.Unchecked)
                 any_checked = False
-                for row in range(1, self._model.rowCount()):
+                for row in range(self._first, self._model.rowCount()):
                     item = self._model.item(row)
                     checked = str(item.data(Qt.UserRole) or "") in want
                     item.setCheckState(Qt.Checked if checked else Qt.Unchecked)

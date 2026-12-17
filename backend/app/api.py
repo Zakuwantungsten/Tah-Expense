@@ -83,6 +83,7 @@ from .accountant_fuel_overview_api import (
 from .accountant_truck_overview_api import (
     truck_overview as accountant_truck_overview_router,
 )
+from .chat_evidence_api import proof as proof_router
 from .feeds_api import feeds as feeds_router
 from .imports_api import imports as imports_router
 from .reconciliation_api import reconciliation as reconciliation_router
@@ -2021,5 +2022,6 @@ for router in (
     reconciliation_router,
     imports_router,
     feeds_router,
+    proof_router,
 ):
     api.include_router(router)

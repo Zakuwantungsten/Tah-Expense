@@ -2562,3 +2562,13 @@ def test_check_duplicates_single_matches_description_variants() -> None:
     body = res.json()
     assert body["total"] == 1
     assert body["items"][0]["description"] == "E-SEAL"
+
+
+def test_smart_search_picked_descriptions_match_exactly() -> None:
+    from app.transaction_ops import smart_search_has_filters, smart_search_match
+
+    assert smart_search_has_filters(descriptions=["DIESEL 80LTRS"])
+    match = smart_search_match(descriptions=["DIESEL 80LTRS", "TOLL (GATE)"])
+    ors = match["$and"][0]["$or"]
+    assert {"description": {"$regex": r"^\s*DIESEL\ 80LTRS\s*$", "$options": "i"}} in ors
+    assert ors[1]["description"]["$regex"] == r"^\s*TOLL\ \(GATE\)\s*$"

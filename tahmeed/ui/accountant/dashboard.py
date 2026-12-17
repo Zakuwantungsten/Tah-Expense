@@ -31,6 +31,7 @@ _LAZY_PAGE_KEYS = frozenset({
     "drafts",
     "saved",
     "day_issues",
+    "proof",
     "master_expenses",
     "trash",
     "import_daily",
@@ -369,6 +370,17 @@ class AccountantDashboard(QWidget):
             assert self._register is not None
             self._register.reload_settings()
             return
+        if key == "proof":
+            from datetime import date as _date
+
+            # Proof stands on its own: the register's day only on first open,
+            # then the range picked or imported here is kept (the ribbon's
+            # Proof button still jumps to the register's day).
+            page = self._page_content(widget)
+            if page.main.analysis is None and not getattr(page.main, "range_chosen", False):
+                target = (self._register.current_date() if self._register is not None else None) or _date.today()
+                page.set_range(target)
+            return
         if key == "day_issues":
             from datetime import date as _date
 
@@ -539,6 +551,16 @@ class AccountantDashboard(QWidget):
             widget.issues_changed.connect(self._on_day_issues_badge)
             widget.mappings_applied.connect(self._on_day_issues_mapped)
             widget.auto_fill_maps_changed.connect(self._on_auto_fill_maps_changed)
+            return widget
+
+        if key == "proof":
+            # Payment Proof (accountant only, D13): WhatsApp exports vs register.
+            from tahmeed.ui.accountant.proof.proof_page import ProofPage
+            widget = ProofPage()
+            widget.high_checks_changed.connect(self._on_proof_badge)
+            widget.main.default_day = lambda: (
+                self._register.current_date() if self._register is not None else None
+            )
             return widget
 
         if key == "master_expenses":
@@ -722,6 +744,15 @@ class AccountantDashboard(QWidget):
                 self._on_day_issues_source_changed
             )
             page = _TablePage(self._register)
+            from tahmeed.ui.accountant.proof.register_proof import RegisterProof
+            self._register_proof = RegisterProof(
+                self._register,
+                open_proof=self._open_proof_for,
+                open_context=self._open_proof_tx,
+                parent=page,
+            )
+            self._register_proof.install(page)
+            self._register_proof.high_checks_changed.connect(self._on_proof_badge)
             # Match current window chrome (labels only when maximized).
             win = self.window()
             if win is not None and hasattr(page, "set_chrome_maximized"):
@@ -1425,6 +1456,33 @@ class AccountantDashboard(QWidget):
             pass
         else:
             self._stack.setCurrentIndex(self._placeholder_index)
+
+    # ── Payment Proof ────────────────────────────────────────────────────────
+
+    def _on_proof_badge(self, count: int) -> None:
+        if hasattr(self._sidebar, "set_proof_badge"):
+            self._sidebar.set_proof_badge(count)
+
+    def _show_proof_page(self):
+        self._sidebar.select("proof")
+        self._nav_key = "proof"
+        widget = self._ensure_page("proof")
+        self._activate_page("proof")
+        return self._page_content(widget)
+
+    def _open_proof_for(self, d) -> None:
+        """Register ribbon's Proof button → Proof page on that day."""
+        page = self._show_proof_page()
+        page.set_range(d)
+
+    def _open_proof_tx(self, tx_id: str) -> None:
+        """Register row › View proof → full context of that row."""
+        page = self._show_proof_page()
+        if self._register is not None and self._register.current_date() is not None:
+            d = self._register.current_date()
+            if page.main.current_range() != (d, d):
+                page.main.set_range(d)
+        page.open_transaction(tx_id)
 
     def _on_go_to_date(self, d, term: str = "") -> None:
         from tahmeed.ui.async_utils import in_running_task, schedule_call

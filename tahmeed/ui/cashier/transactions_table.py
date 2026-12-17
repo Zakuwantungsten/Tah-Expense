@@ -34,7 +34,7 @@ from PySide6.QtGui import QColor, QFont
 from tahmeed.models.transaction import Transaction
 from tahmeed.services.cashier_service import (
     get_daily_summaries_page, get_transactions_flat_page, get_browse_bootstrap,
-    get_browse_items, get_browse_descriptions, smart_search_page,
+    get_browse_items, get_browse_descriptions, get_verified_descriptions, smart_search_page,
 )
 from tahmeed.ui.accountant.date_filters import style_calendar_popup
 from tahmeed.ui.accountant.separate_expenses import (
@@ -439,8 +439,9 @@ class TransactionBrowser(QWidget):
         hl = row.second
 
         self._item_combo = CheckableMultiCombo(
-            "All Items", noun_plural="items", parent=self,
+            "All Items", noun_plural="items", searchable=True, parent=self,
         )
+        self._item_combo.setToolTip("Type to search the list · “Select all matching” ticks every hit")
         self._item_combo.setFixedHeight(28)
         _squeeze(self._item_combo, 92, 150)
         self._item_combo.setStyleSheet(_FIELD_SS)
@@ -449,8 +450,9 @@ class TransactionBrowser(QWidget):
         hl.addLayout(_field("Item", self._item_combo))
 
         self._subitem_combo = CheckableMultiCombo(
-            "All Descriptions", noun_plural="descriptions", parent=self,
+            "All Descriptions", noun_plural="descriptions", searchable=True, parent=self,
         )
+        self._subitem_combo.setToolTip("Type to search the list · “Select all matching” ticks every hit")
         self._subitem_combo.setFixedHeight(28)
         _squeeze(self._subitem_combo, 100, 160)
         self._subitem_combo.setStyleSheet(_FIELD_SS)
@@ -486,17 +488,30 @@ class TransactionBrowser(QWidget):
         # Item / Payee suggest from the catalog as you type; Tab accepts.
         self._m_item = CompleterLineEdit([], parent=w, ranked_contains=True)
         self._m_payee = CompleterLineEdit([], parent=w, ranked_contains=True)
-        self._m_desc = QLineEdit()
+        # Description: every description of verified rows; type to search,
+        # tick one or many (or "Select all matching").
+        self._m_desc = CheckableMultiCombo(
+            "Any description", noun_plural="descriptions", searchable=True, parent=w,
+        )
+        self._m_desc.setToolTip("Descriptions of verified entries · type to search,"
+                                " tick one or many, or “Select all matching”")
+        self._m_desc.set_options_loader(get_verified_descriptions)
+        self._m_desc.setFixedHeight(_SMART_INPUT_H)
+        self._m_desc.setStyleSheet(_SMART_FIELD_SS)
         self._m_truck = QLineEdit()
         self._m_item.setToolTip("Type to see items · Tab accepts the suggestion")
         self._m_payee.setToolTip("Type to see payees · Tab accepts the suggestion")
         # Item gets the widest share, a bit more than Description.
         for edit, placeholder, min_w, stretch, label in (
             (self._m_item, "Type an item…", 104, 6, "Item"),
-            (self._m_desc, "e.g. Diesel", 92, 5, "Description"),
+            (None, "", 92, 5, "Description"),
             (self._m_payee, "Type a payee…", 92, 4, "Payee"),
             (self._m_truck, "e.g. T103", 72, 3, "Truck No."),
         ):
+            if edit is None:
+                _squeeze(self._m_desc, min_w)
+                hl.addLayout(_field(label, self._m_desc), stretch)
+                continue
             edit.setPlaceholderText(placeholder)
             _squeeze(edit, min_w)
             edit.setFixedHeight(_SMART_INPUT_H)
@@ -566,7 +581,8 @@ class TransactionBrowser(QWidget):
     def _smart_form_params(self) -> dict:
         return dict(
             item=self._m_item.text().strip(),
-            description=self._m_desc.text().strip(),
+            description="",
+            descriptions=self._m_desc.selected_values(),
             payee=self._m_payee.text().strip(),
             truck=self._m_truck.text().strip(),
             date_from=_optional_date(self._m_from),
@@ -1804,8 +1820,9 @@ class TransactionBrowser(QWidget):
             self._do_find()
             return
         if self._current_mode == _MODE_SMART:
-            for edit in (self._m_item, self._m_desc, self._m_payee, self._m_truck):
+            for edit in (self._m_item, self._m_payee, self._m_truck):
                 edit.clear()
+            self._m_desc.reset_to_all(emit=False)
             self._clear_smart_dates()
             self._do_find()
             return
@@ -1908,6 +1925,9 @@ class TransactionBrowser(QWidget):
     # ── Export ────────────────────────────────────────────────────────────────
 
     def _on_export(self) -> None:
+        if self._current_mode in (_MODE_SMART, _MODE_ADVANCED):
+            asyncio.ensure_future(self._export_excel(self._current_mode))
+            return
         if self._current_mode == _MODE_UPLOADS:
             lines = [
                 "SN\tFile\tPrimary date\tEntries\tCashier\tTotal\tIssues\tUploaded"
@@ -2029,6 +2049,65 @@ class TransactionBrowser(QWidget):
         QMessageBox.information(self, "Exported",
             f"{n} rows copied to clipboard.\nPaste directly into Excel.")
 
+    async def _export_excel(self, mode: int) -> None:
+        """Advanced / Smart Search → .xlsx with every matching row (not only
+        the pages scrolled into view)."""
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+        from tahmeed.ui.cashier import browse_export as bx
+
+        smart = mode == _MODE_SMART
+        kind = "Smart Search" if smart else "Advanced"
+        stamp = date.today().strftime("%d-%m-%Y")
+        path, _ = QFileDialog.getSaveFileName(
+            self, f"Export {kind} to Excel", f"Browse {kind} {stamp}.xlsx", "Excel workbook (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        self._export_btn.setEnabled(False)
+        old = self._export_btn.text()
+        self._export_btn.setText("Exporting…")
+        try:
+            rows: list = []
+            names: dict = {}
+            if smart:
+                params = dict(self._smart_params or {})
+                total = self._smart_total
+                while True:
+                    page = await smart_search_page(**params, skip=len(rows), limit=2000)
+                    rows.extend(page.items)
+                    names.update(page.cashier_names or {})
+                    total = int(page.total or total)
+                    if not page.items or len(rows) >= total:
+                        break
+                names.update(self._smart_names or {})
+                lines = [bx.smart_row(tx, names) for tx in rows]
+                headers = bx.SMART_HEADERS
+            else:
+                params = dict(self._adv_params or {})
+                total = self._adv_total
+                while True:
+                    page = await get_transactions_flat_page(**params, skip=len(rows), limit=5000)
+                    rows.extend(page.items)
+                    names.update(page.cashier_names or {})
+                    total = int(page.total or total)
+                    if not page.items or len(rows) >= total:
+                        break
+                names.update(getattr(self, "_user_names", None) or {})
+                lines = [bx.advanced_row(tx, names) for tx in rows]
+                headers = bx.ADVANCED_HEADERS
+            title = f"Browse {kind} — {len(lines):,} entries — exported {date.today():%d/%m/%Y}"
+            n = await asyncio.to_thread(bx.write_xlsx, path, sheet=kind, title=title,
+                                        headers=headers, rows=lines)
+        except Exception as exc:  # noqa: BLE001 — shown to the user
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        finally:
+            self._export_btn.setText(old)
+            self._export_btn.setEnabled(True)
+        QMessageBox.information(self, "Exported", f"{n:,} rows saved to:\n{path}")
+
     # ── Public ────────────────────────────────────────────────────────────────
 
     def refresh(self) -> None:
@@ -2088,7 +2167,7 @@ def _has_smart_filters(params: dict) -> bool:
     return any(
         (str(params.get(key) or "").strip())
         for key in ("item", "description", "payee", "truck")
-    ) or bool(params.get("date_from") or params.get("date_to"))
+    ) or bool(params.get("descriptions")) or bool(params.get("date_from") or params.get("date_to"))
 
 
 def _lbl(text: str) -> QLabel:

@@ -938,7 +938,7 @@ class ReceiptBrowserPanel(QWidget):
                 "This disk object has no receipt_files id, so it cannot open in the viewer.",
             )
             return
-        open_receipt_viewer(self, fid, title_hint=str(data.get("name") or ""))
+        open_receipt_viewer(self, fid, title_hint=str(data.get("name") or ""), row=data)
 
     def _view_selected(self) -> None:
         rows = self._selected_rows()
@@ -958,7 +958,7 @@ class ReceiptBrowserPanel(QWidget):
                 "This disk object has no receipt_files id, so it cannot open in the viewer.",
             )
             return
-        open_receipt_viewer(self, fid, title_hint=str(row.get("name") or ""))
+        open_receipt_viewer(self, fid, title_hint=str(row.get("name") or ""), row=row)
 
     def _table_context_menu(self, pos) -> None:
         rows = self._selected_rows()

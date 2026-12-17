@@ -51,6 +51,7 @@ class RegisterRibbonToolbar(QFrame):
     export_clicked = Signal(str)  # "xlsx" | "csv" | "pdf"
     import_clicked = Signal()
     day_issues_clicked = Signal()
+    proof_clicked = Signal()
     scan_duplicates_clicked = Signal()
     today_clicked = Signal()
     edit_clicked = Signal()
@@ -137,6 +138,7 @@ class RegisterRibbonToolbar(QFrame):
 
         self._parked_mode = False
         self._skipped_mode = False
+        self._proof_on = False  # accountant only (Payment Proof)
         self._parked_count = 0
         self._skipped_count = 0
         self._submit_badge_count = 0
@@ -267,6 +269,12 @@ class RegisterRibbonToolbar(QFrame):
             "Issues",
             "Map unmapped descriptions (Payee + Item)",
         )
+        self._btn_proof = self._tool_btn(
+            "mdi.shield-check-outline",
+            "Proof",
+            "Payment proof for this day (WhatsApp payments vs entries)",
+        )
+        self._btn_proof.hide()
         self._btn_scan_dups = self._tool_btn(
             "mdi.content-duplicate",
             "Dupes",
@@ -276,6 +284,7 @@ class RegisterRibbonToolbar(QFrame):
         self._btn_edit.clicked.connect(self.edit_clicked.emit)
         self._btn_submit.clicked.connect(self.submit_clicked.emit)
         self._btn_day_issues.clicked.connect(self.day_issues_clicked.emit)
+        self._btn_proof.clicked.connect(self.proof_clicked.emit)
         self._btn_scan_dups.clicked.connect(self.scan_duplicates_clicked.emit)
         self._grp_day = self._group(
             "DAY",
@@ -284,6 +293,7 @@ class RegisterRibbonToolbar(QFrame):
                 self._btn_edit,
                 self._btn_submit,
                 self._btn_day_issues,
+                self._btn_proof,
                 self._btn_scan_dups,
             ],
         )
@@ -438,6 +448,7 @@ class RegisterRibbonToolbar(QFrame):
             ("edit", self._btn_edit, "Edit", self.edit_clicked),
             ("submit", self._btn_submit, "Submit day", self.submit_clicked),
             ("issues", self._btn_day_issues, "Day Issues", self.day_issues_clicked),
+            ("proof", self._btn_proof, "Proof", self.proof_clicked),
             (
                 "dupes",
                 self._btn_scan_dups,
@@ -624,6 +635,7 @@ class RegisterRibbonToolbar(QFrame):
                     "edit",
                     "submit",
                     "issues",
+                    *(["proof"] if self._proof_on else []),
                     "dupes",
                     "print",
                     "import",
@@ -791,6 +803,12 @@ class RegisterRibbonToolbar(QFrame):
     ) -> None:
         self._btn_font_larger.setEnabled(can_larger)
         self._btn_font_smaller.setEnabled(can_smaller)
+
+    def set_proof_enabled(self, on: bool) -> None:
+        """Show the DAY group's Proof button (accountant's Payment Proof)."""
+        self._proof_on = bool(on)
+        self._btn_proof.setVisible(self._proof_on)
+        self._apply_narrow(self._narrow)
 
     def set_wrap_active(self, active: bool) -> None:
         self._btn_wrap.setChecked(bool(active))

@@ -4102,13 +4102,17 @@ class ReceiptChasePanel(QWidget):
             )
         else:
             dest = choice.label or choice.ref_key or choice.kind or "Records"
+            from tahmeed.ui.widgets.records_grouping import grouping_label
+
             filed = (choice.file_date or "").strip() or "today"
+            mode = grouping_label(choice.grouping)
+            when = "" if choice.grouping == "flat" else f" · File as date: {filed}"
             ok = await self._confirm_upload(
                 heading=f"File {n} file(s) to Records?",
                 body=(
                     f"{self._upload_file_names(paths)}\n\n"
                     f"Destination: {choice.kind} · {dest}\n"
-                    f"File as date: {filed} (browse YYYY/MM folder)"
+                    f"Group by: {mode}{when}"
                 ),
                 accept_label="Upload",
             )
@@ -4173,6 +4177,7 @@ class ReceiptChasePanel(QWidget):
                     folder_id=choice.folder_id,
                     note=choice.note,
                     file_date=choice.file_date,
+                    grouping=choice.grouping,
                     on_progress=on_progress,
                     should_cancel=busy.should_cancel,
                 )
@@ -4519,6 +4524,7 @@ class ReceiptChasePanel(QWidget):
             self,
             fid,
             title_hint=str(row.get("original_filename") or ""),
+            row=row,
         )
 
     async def _load_library(self) -> None:
@@ -4584,6 +4590,7 @@ class ReceiptChasePanel(QWidget):
             self,
             str(row.get("id") or ""),
             title_hint=str(row.get("original_filename") or ""),
+            row=row,
         )
 
     async def _consolidate_download(self, *, to_folder: bool) -> None:

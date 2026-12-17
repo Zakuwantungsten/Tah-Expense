@@ -1,7 +1,9 @@
 """Excel-style vertical row header: 1..N labels, row select, drag-to-resize."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QItemSelection, QItemSelectionModel, QRect
+from typing import Callable, Optional
+
+from PySide6.QtCore import Qt, QItemSelection, QItemSelectionModel, QPoint, QRect
 from PySide6.QtGui import QMouseEvent, QPainter, QColor
 from PySide6.QtWidgets import QHeaderView, QTableWidget, QTableWidgetItem, QWidget
 
@@ -82,6 +84,31 @@ class ExcelRowHeaderView(QHeaderView):
         self._font_pt = DEFAULT_ROW_HEADER_FONT_PT
         self.setStyleSheet(row_header_qss(self._font_pt))
         self.viewport().setAutoFillBackground(True)
+        self._row_marker: Optional[Callable[[int], Optional[str]]] = None
+
+    def set_row_marker(self, fn: Optional[Callable[[int], Optional[str]]]) -> None:
+        """``fn(row)`` → a colour for a small dot at the gutter's left edge, or None.
+
+        Side panels use it to flag rows (e.g. the accountant's Payment Proof
+        marks entries with no chat payment yet) without touching the grid.
+        """
+        self._row_marker = fn
+        self.viewport().update()
+
+    def paintSection(self, painter: QPainter, rect: QRect, logical: int) -> None:  # noqa: N802
+        super().paintSection(painter, rect, logical)
+        fn = self._row_marker
+        if fn is None or not rect.isValid():
+            return
+        color = fn(logical)
+        if not color:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(color))
+        painter.drawEllipse(QPoint(rect.left() + 6, rect.center().y() + 1), 3, 3)
+        painter.restore()
 
     def set_font_pt(self, font_pt: int) -> None:
         """Update gutter label size (used by Daily Register text zoom)."""

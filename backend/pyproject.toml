@@ -18,6 +18,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Payment proof: smart scan of chat images, PDFs and Excel (needs the
+# tesseract-ocr system package too; see Dockerfile).
+scan = ["pytesseract>=0.3.10", "PyMuPDF>=1.24", "Pillow>=10.4", "openpyxl>=3.1"]
 dev = ["pytest>=8.3", "pytest-asyncio>=0.25", "httpx>=0.28", "ruff>=0.9"]
 
 [project.scripts]

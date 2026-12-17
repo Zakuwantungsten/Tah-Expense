@@ -93,19 +93,23 @@ from .receipt_records_ops import (
     list_record_destinations,
     list_record_files,
     list_record_months,
+    list_record_periods,
     list_trash_view,
     move_custom_folder,
     restore_trashed_folder,
     revive_folders_for_files,
     trashed_file_ids_in_folder,
     move_record_files,
+    normalize_record_grouping,
     parse_record_file_date,
     rename_custom_folder,
     resolve_record_destination,
+    remember_record_grouping,
     store_record_file_bytes,
 )
 from .receipt_storage import (
     SETTING_KEY,
+    invalidate_override_cache,
     list_candidate_roots,
     normalize_directory,
     probe_directory,
@@ -224,6 +228,8 @@ class RecordsPackBody(BaseModel):
     q: str = ""
     date_from: date | None = None
     date_to: date | None = None
+    # Comma list of day,month,year,flat — limit the pack to those groupings.
+    grouping: str = ""
 
 
 class RecordsDiscardBatchBody(BaseModel):
@@ -654,6 +660,7 @@ async def put_receipt_storage(
     db = _database(request)
     if body.clear_override:
         await db.system_settings.delete_one({"key": SETTING_KEY})
+        invalidate_override_cache()
         env_path = await resolve_attachments_directory(_settings(request), db)
         try:
             await on_storage_path_changed(db, env_path)
@@ -693,6 +700,7 @@ async def put_receipt_storage(
         {"$set": {"key": SETTING_KEY, "value": str(path)}},
         upsert=True,
     )
+    invalidate_override_cache()
     ensure_receipt_workspace(path)
     await on_storage_path_changed(db, path)
     await record_operation_event(
@@ -1939,6 +1947,7 @@ async def get_record_files(
     limit: int = Query(200, ge=1, le=2000),
     offset: int = Query(0, ge=0, le=10_000_000),
     include_subfolders: bool = Query(False),
+    grouping: str = Query("", description="day,month,year,flat (comma list)"),
 ) -> dict[str, Any]:
     try:
         items = await list_record_files(
@@ -1952,6 +1961,7 @@ async def get_record_files(
             limit=limit,
             offset=offset,
             include_subfolders=include_subfolders,
+            grouping=grouping or None,
         )
     except ValueError as exc:
         raise ApiError(422, "invalid_filter", str(exc)) from None
@@ -1981,6 +1991,29 @@ async def get_record_months(
     return {"items": items}
 
 
+@receipts.get("/records/periods")
+async def get_record_periods(
+    request: Request,
+    _user: Manager,
+    kind: str = Query(""),
+    ref_key: str = Query(""),
+    folder_id: str = Query(""),
+    include_subfolders: bool = Query(False),
+) -> dict[str, Any]:
+    """(grouping, period) buckets: day/month/year/flat browse for one folder."""
+    try:
+        items = await list_record_periods(
+            _database(request),
+            kind=kind,
+            ref_key=ref_key,
+            folder_id=folder_id,
+            include_subfolders=include_subfolders,
+        )
+    except ValueError as exc:
+        raise ApiError(422, "invalid_filter", str(exc)) from None
+    return {"items": items}
+
+
 @receipts.post("/records/upload", status_code=status.HTTP_201_CREATED)
 async def post_records_upload(
     request: Request,
@@ -1992,6 +2025,7 @@ async def post_records_upload(
     note: str = Form(""),
     file_date: str = Form(""),
     upload_ids: str = Form(""),
+    grouping: str = Form(""),
 ) -> dict[str, Any]:
     """Bulk file into Records under Item / Supplier / Separate / Custom.
 
@@ -2014,6 +2048,10 @@ async def post_records_upload(
         filed_on = parse_record_file_date(file_date or None)
     except ValueError as exc:
         raise ApiError(422, "invalid_file_date", str(exc)) from None
+    try:
+        mode = normalize_record_grouping(grouping, strict=True)
+    except ValueError as exc:
+        raise ApiError(422, "invalid_grouping", str(exc)) from None
 
     actor_id = _actor_oid(actor)
     note_clean = " ".join((note or "").split())[:2000]
@@ -2036,6 +2074,7 @@ async def post_records_upload(
                     # Client MIME is ignored by validation (sniffed instead).
                     claimed_content_type=None,
                     file_date=filed_on,
+                    grouping=mode,
                 )
             except ValueError as exc:
                 discard_chunked_sessions(base, staged_ids, owner=_chunk_owner(actor))
@@ -2056,6 +2095,7 @@ async def post_records_upload(
                 f"Destination: {destination.get('label') or destination.get('ref_key') or ''}\n"
                 f"Type: {destination.get('kind') or ''}\n"
                 f"File as date: {filed_on.isoformat()}\n"
+                f"Grouped by: {mode}\n"
                 f"Files in this upload: {len(saved)}\n"
                 "-----\n"
                 f"{note_clean}\n"
@@ -2071,6 +2111,7 @@ async def post_records_upload(
                     note=note_clean[:500],
                     claimed_content_type="text/plain",
                     file_date=filed_on,
+                    grouping=mode,
                 )
                 saved.append(note_file)
             except (ValueError, OSError):
@@ -2101,6 +2142,11 @@ async def post_records_upload(
             )
         raise
 
+    try:
+        await remember_record_grouping(db, destination, mode)
+    except Exception:  # preference only — never fail a stored upload
+        pass
+
     await record_operation_event(
         db,
         action="records.upload",
@@ -2115,6 +2161,7 @@ async def post_records_upload(
             "folder_id": destination.get("folder_id"),
             "label": destination.get("label"),
             "file_date": filed_on.isoformat(),
+            "grouping": mode,
             "note_file": bool(note_file),
             "has_note": bool(note_clean),
             "atomic": True,
@@ -2125,6 +2172,7 @@ async def post_records_upload(
         "total": len(saved),
         "destination": json_safe(destination),
         "file_date": filed_on.isoformat(),
+        "grouping": mode,
         "note_file": json_safe(note_file) if note_file else None,
         "atomic": True,
     }
@@ -2226,6 +2274,7 @@ async def post_records_pack(
             q=body.q,
             date_from=body.date_from,
             date_to=body.date_to,
+            grouping=body.grouping or None,
         )
     except ValueError as exc:
         raise ApiError(422, "invalid_pack", str(exc)) from None

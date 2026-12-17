@@ -263,10 +263,12 @@ def smart_search_has_filters(
     truck: str = "",
     date_from: date | None = None,
     date_to: date | None = None,
+    descriptions: Sequence[str] = (),
 ) -> bool:
     return bool(
         item.strip()
         or description.strip()
+        or normalize_multi_filter(list(descriptions or []))
         or payee.strip()
         or truck.strip()
         or date_from
@@ -282,8 +284,11 @@ def smart_search_match(
     truck: str = "",
     date_from: date | None = None,
     date_to: date | None = None,
+    descriptions: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Smart Search: every filled field must match (see ``loose_text_clause``).
+
+    ``descriptions``: picked from the list, matched exactly (any of them).
 
     Item checks both ``item`` and ``category_name`` because older rows only
     carry the category. Dates are inclusive and either end may be open.
@@ -310,6 +315,12 @@ def smart_search_match(
         clause = loose_text_clause(fields, text)
         if clause:
             and_clauses.append(clause)
+
+    picked = normalize_multi_filter(list(descriptions or []))
+    if picked:
+        and_clauses.append({"$or": [
+            {"description": {"$regex": f"^\\s*{re.escape(d)}\\s*$", "$options": "i"}} for d in picked
+        ]})
 
     if and_clauses:
         match["$and"] = and_clauses
