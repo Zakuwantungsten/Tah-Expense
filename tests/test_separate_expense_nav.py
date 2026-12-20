@@ -109,6 +109,9 @@ def test_open_separate_expense_first_shows_placeholder(qapp, monkeypatch) -> Non
         def _after_lazy_activated(self, key: str, widget: QWidget) -> None:
             AccountantDashboard._after_lazy_activated(self, key, widget)
 
+        def _maybe_wire_skipped_badge(self, key: str, host: QWidget) -> None:
+            pass  # sidebar badges are not part of these navigation tests
+
     dash = _Dash()
     # Bind the real method onto our lightweight stand-in.
     AccountantDashboard._open_separate_expense_first(dash, "toll_plaza")
@@ -173,6 +176,9 @@ def test_stale_separate_expense_build_does_not_steal_stack(qapp) -> None:
         def _after_lazy_activated(self, key: str, widget: QWidget) -> None:
             AccountantDashboard._after_lazy_activated(self, key, widget)
 
+        def _maybe_wire_skipped_badge(self, key: str, host: QWidget) -> None:
+            pass  # sidebar badges are not part of these navigation tests
+
     dash = _Dash()
     dash._nav_key = "parking_congo"
     AccountantDashboard._open_separate_expense_first(dash, "parking_congo")
@@ -228,6 +234,9 @@ def test_open_lazy_first_shows_shell_for_verify(qapp) -> None:
         def _after_lazy_activated(self, key: str, widget: QWidget) -> None:
             AccountantDashboard._after_lazy_activated(self, key, widget)
 
+        def _maybe_wire_skipped_badge(self, key: str, host: QWidget) -> None:
+            pass  # sidebar badges are not part of these navigation tests
+
     dash = _Dash()
     AccountantDashboard._open_lazy_first(dash, "verify")
 
@@ -281,6 +290,9 @@ def test_revisit_after_second_feed_uses_widget_not_stale_index(qapp) -> None:
 
         def _after_lazy_activated(self, key: str, widget: QWidget) -> None:
             AccountantDashboard._after_lazy_activated(self, key, widget)
+
+        def _maybe_wire_skipped_badge(self, key: str, host: QWidget) -> None:
+            pass  # sidebar badges are not part of these navigation tests
 
     dash = _Dash()
     AccountantDashboard._open_separate_expense_first(dash, "toll_plaza")
