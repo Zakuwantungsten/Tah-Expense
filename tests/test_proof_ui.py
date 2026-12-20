@@ -22,6 +22,22 @@ from tahmeed.ui.widgets.excel_column_filter import ExcelFilterHeaderView  # noqa
 DAY = "2026-12-15"
 
 
+
+def _submenu(action):
+    """The submenu an action opens, or None.
+
+    Not ``QAction.menu()``: under PySide 6.11 the wrapper it returns can own
+    the submenu, so dropping it deletes the submenu and its actions (the
+    "Internal C++ object already deleted" errors). A submenu's own action
+    belongs to the submenu, so its parent is the menu we want.
+    """
+    from PySide6.QtWidgets import QMenu
+
+    parent = action.parent()
+    if isinstance(parent, QMenu) and parent.menuAction() is action:
+        return parent
+    return None
+
 def _app() -> QApplication:
     return QApplication.instance() or QApplication([])
 
@@ -306,12 +322,12 @@ def test_drawer_and_right_click_menus() -> None:
     menu = page.build_menu("entries")
     texts = [a.text() for a in menu.actions() if a.text()]
     assert texts == ["Link 1 entry (750,000) to payment", "Mark paid outside group…", "Open full context"]
-    sub = menu.actions()[0].menu()
+    sub = _submenu(menu.actions()[0])
     assert [a.text() for a in sub.actions() if a.text()] == ["09:35 · 100,000 · SUNDAY · 121615QAV1",
                                                              "Choose payments…"]
     # Highlighted payment in Unlinked chat is offered first.
     page.chat.selectRow(0)
-    sub = page.build_menu("entries").actions()[0].menu()
+    sub = _submenu(page.build_menu("entries").actions()[0])
     assert sub.actions()[0].text() == "The 1 highlighted payment · 100,000"
     # Unlinked chat payment → Link to entry ▸ (highlighted entry first), or Choose entries…
     page.tabs.set_current("chat")
@@ -319,7 +335,7 @@ def test_drawer_and_right_click_menus() -> None:
     texts = [a.text() for a in page.build_menu("chat").actions() if a.text()]
     assert texts == ["Link 1 payment (100,000) to entry", "Choose entries…\tCtrl+L", "Check against paid list…",
                      "Open full context", "Copy transaction ID"]
-    sub = page.build_menu("chat").actions()[0].menu()
+    sub = _submenu(page.build_menu("chat").actions()[0])
     assert sub.actions()[0].text() == "The 1 highlighted entry · 750,000"
     # Switching tabs shows that tab's selection in the drawer.
     page.tabs.set_current("all")
@@ -991,7 +1007,7 @@ def test_right_click_links_either_side_and_flags_differences(monkeypatch) -> Non
     page.tabs.set_current("chat")
     page.chat.selectRow(0)
     menu = page.build_menu("chat")
-    sub = next(a.menu() for a in menu.actions() if a.menu() is not None)
+    sub = next(_submenu(a) for a in menu.actions() if _submenu(a) is not None)
     assert sub.title().startswith("Link 1 payment (100,000) to entry")
     pick = next(a for a in sub.actions() if "T734 EQL" in a.text())
     pick.trigger()
@@ -1000,7 +1016,7 @@ def test_right_click_links_either_side_and_flags_differences(monkeypatch) -> Non
     page.tabs.set_current("entries")
     page.entries.selectRow(0)
     menu = page.build_menu("entries")
-    sub = next(a.menu() for a in menu.actions() if a.menu() is not None)
+    sub = next(_submenu(a) for a in menu.actions() if _submenu(a) is not None)
     assert sub.title() == "Link 1 entry (750,000) to payment"
     hl = next(a for a in sub.actions() if a.text().startswith("The 1 highlighted payment"))
     hl.trigger()
@@ -1683,8 +1699,8 @@ def test_right_click_payment_goes_to_its_linked_entries(monkeypatch) -> None:
     def actions_of(menu):
         out = {}
         for act in menu.actions():
-            if act.menu():
-                out.update({f"{act.text()} > {k}": v for k, v in actions_of(act.menu()).items()})
+            if _submenu(act) is not None:
+                out.update({f"{act.text()} > {k}": v for k, v in actions_of(_submenu(act)).items()})
             elif act.text():
                 out[act.text()] = act
         return out
@@ -1736,8 +1752,8 @@ def test_right_click_entry_goes_to_its_linked_payment(monkeypatch) -> None:
     def acts(key):
         out = {}
         for act in m.build_menu(key).actions():
-            if act.menu():
-                out.update({f"{act.text()} > {x.text()}": x for x in act.menu().actions() if x.text()})
+            if _submenu(act) is not None:
+                out.update({f"{act.text()} > {x.text()}": x for x in _submenu(act).actions() if x.text()})
             elif act.text():
                 out[act.text()] = act
         return out
