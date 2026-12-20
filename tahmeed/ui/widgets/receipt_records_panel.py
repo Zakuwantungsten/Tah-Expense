@@ -10,12 +10,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 import qtawesome as qta
-from PySide6.QtCore import QDate, QSize, Qt, QTimer
+from PySide6.QtCore import QDate, QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDateEdit,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QToolTip,
     QTreeWidget,
     QTreeWidgetItem,
@@ -40,15 +42,19 @@ from tahmeed.services.receipt_records_service import (
     create_custom_folder,
     delete_custom_folder,
     export_records_zip_fast,
+    list_custom_folders,
     list_destinations,
     list_all_record_files,
     list_record_periods,
     move_custom_folder,
     move_record_files,
     records_zip_stem,
+    finalize_record_files,
     rename_custom_folder,
+    stage_record_files,
     upload_record_files,
 )
+from tahmeed.services.records_folder_upload import FOLDER_UPLOAD_CONNECTIONS
 from tahmeed.services.receipt_file_cache import prefetch as prefetch_file, row_hints
 from tahmeed.services.chunked_transfer import RateMeter, format_bytes, format_eta
 from tahmeed.services.receipt_storage_service import trash_receipt_files
@@ -56,7 +62,7 @@ from tahmeed.ui.accountant.date_filters import (
     style_calendar_popup,
     sync_calendar_page_to_date,
 )
-from tahmeed.ui.async_utils import await_blocking, schedule_coro
+from tahmeed.ui.async_utils import await_blocking, create_task, schedule_coro
 from tahmeed.ui.dialogs.confirm_dialog import ask_confirm
 from tahmeed.ui.widgets.combo_styles import with_combo_popup
 from tahmeed.ui.widgets.feedback_bar import FeedbackBar
@@ -495,11 +501,23 @@ class ReceiptRecordsPanel(QWidget):
             "rename", "mdi.rename-box", "Rename custom folder",
             lambda: schedule_coro(self._rename_custom()),
         )
-        self._cmd.add_button(
-            "upload", "mdi.file-upload-outline", "Upload…",
-            lambda: schedule_coro(self._upload()),
+        up_btn = self._cmd.add_button(
+            "upload", "mdi.upload-outline",
+            "Upload files or folders… (or drag them onto the file list)",
             color=_ACCENT,
         )
+        up_menu = apply_light_menu(QMenu(up_btn))
+        up_menu.addAction(
+            qta.icon("mdi.file-upload-outline", color=_ACCENT), "Files…",
+            lambda: schedule_coro(self._upload()),
+        )
+        up_menu.addAction(
+            qta.icon("mdi.folder-upload-outline", color=_FOLDER),
+            "Folder… (keeps its subfolders)",
+            lambda: schedule_coro(self._upload_folder()),
+        )
+        up_btn.setMenu(up_menu)
+        up_btn.setPopupMode(QToolButton.InstantPopup)
         self._cmd.add_button(
             "view", "mdi.eye-outline", "View", self._view_selected
         )
@@ -701,6 +719,10 @@ class ReceiptRecordsPanel(QWidget):
             self._table,
             activated=lambda: schedule_coro(self._toolbar_delete()),
         )
+        # Drag files and folders from Explorer straight onto the list.
+        self._table.setAcceptDrops(True)
+        self._table.viewport().setAcceptDrops(True)
+        self._table.viewport().installEventFilter(self)
         lay.addWidget(self._build_banner())
         lay.addWidget(self._table, 1)
         self._sync_upload_enabled()
@@ -1244,7 +1266,10 @@ class ReceiptRecordsPanel(QWidget):
 
     def _sync_upload_enabled(self) -> None:
         if hasattr(self, "_upload_btn"):
-            self._upload_btn.setEnabled(self._selected is not None)
+            # Custom: folders can also go in at the top level (no selection).
+            self._upload_btn.setEnabled(
+                self._selected is not None or self._kind == "custom"
+            )
 
     def _dest_context_menu(self, pos) -> None:
         """Windows-style folder command menu for any Navigation tree node."""
@@ -3144,11 +3169,12 @@ class ReceiptRecordsPanel(QWidget):
     # ── Upload ────────────────────────────────────────────────────────────
 
     async def _upload(self) -> None:
+        """Upload ▸ Files… — pick files, then the quick upload."""
         if not self._selected:
             QMessageBox.information(
                 self,
                 "Records",
-                "Select a concrete folder (not “All”) before uploading.",
+                "Select a concrete folder (not “All”) before uploading files.",
             )
             return
         from tahmeed.ui.file_dialogs import get_open_file_names
@@ -3161,7 +3187,78 @@ class ReceiptRecordsPanel(QWidget):
                 "*.heic *.heif *.doc *.docx *.xls *.xlsx *.csv *.txt);;All files (*.*)",
             )
         )
-        if not paths:
+        if paths:
+            await self._upload_files(list(paths))
+
+    async def _upload_folder(self) -> None:
+        """Upload ▸ Folder… — pick a folder; more can be added in the window."""
+        from tahmeed.ui.file_dialogs import preferred_open_directory, remember_open_path
+
+        if not self._folder_upload_allowed():
+            return
+        path = await await_blocking(
+            lambda: QFileDialog.getExistingDirectory(
+                self, "Upload a folder to Records", preferred_open_directory()
+            )
+        )
+        if not path:
+            return
+        remember_open_path(path)
+        await self._upload_paths([path])
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        table = getattr(self, "_table", None)
+        if table is not None and obj is table.viewport():
+            et = event.type()
+            if et in (QEvent.DragEnter, QEvent.DragMove):
+                if event.mimeData().hasUrls() and self._upload_btn.isEnabled():
+                    event.acceptProposedAction()
+                    return True
+            elif et == QEvent.Drop and event.mimeData().hasUrls():
+                paths = [
+                    u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()
+                ]
+                paths = [p for p in paths if p]
+                if paths:
+                    event.acceptProposedAction()
+                    schedule_coro(self._upload_paths(paths))
+                    return True
+        return super().eventFilter(obj, event)
+
+    async def _upload_paths(self, paths: list[str]) -> None:
+        """One entry for any mix of files and folders (drop / Folder…)."""
+        import os
+
+        dirs = [p for p in paths if os.path.isdir(p)]
+        files = [p for p in paths if os.path.isfile(p)]
+        if not dirs:
+            if not files:
+                return
+            if not self._selected:
+                QMessageBox.information(
+                    self,
+                    "Records",
+                    "Open a folder (not “All”) to drop files into it.",
+                )
+                return
+            await self._upload_files(files)
+            return
+        await self._upload_tree(dirs, files)
+
+    def _folder_upload_allowed(self) -> bool:
+        if self._kind == "custom":
+            return True
+        QMessageBox.information(
+            self,
+            "Upload folder",
+            "Folders keep their subfolders only under Custom folders.\n\n"
+            "Open Custom folders (or a folder inside it) in the navigation pane, "
+            "then upload the folder again.",
+        )
+        return False
+
+    async def _upload_files(self, paths: list[str]) -> None:
+        if not self._selected:
             return
         kind = str(self._selected.get("kind") or self._kind)
         mode = combo_grouping(self._grouping)
@@ -3229,6 +3326,286 @@ class ReceiptRecordsPanel(QWidget):
                     "Upload failed",
                     f"{exc}\n\nNo files from this batch were kept.",
                 )
+
+    # ── Upload folders (keeps the on-disk structure) ──────────────────────
+    async def _upload_tree(self, dirs: list[str], files: list[str]) -> None:
+        """Folders (+ any loose files): pick in the window, then upload."""
+        import asyncio
+
+        from tahmeed.services.records_folder_upload import scan_tree
+        from tahmeed.ui.widgets.records_upload_dialog import RecordsUploadDialog
+
+        if not self._folder_upload_allowed():
+            return
+        target = self._selected if (self._selected and self._selected.get("id")) else None
+        target_id = str(target["id"]) if target else None
+        target_label = (
+            self._current_folder_name() if target else "Custom folders (top level)"
+        )
+        scans = []
+        problems: list[str] = []
+        with UploadBusy(self, "Reading folders…", title="Upload folder") as busy:
+            for path in dirs:
+                busy.update(f"Reading {path}…")
+                try:
+                    scans.append(await asyncio.to_thread(scan_tree, path))
+                except Exception as exc:
+                    problems.append(f"{path}: {exc}")
+        if problems:
+            QMessageBox.warning(
+                self, "Upload folder", "Could not read:\n\n" + "\n".join(problems)
+            )
+            if not scans and not files:
+                return
+        dlg = RecordsUploadDialog(
+            self,
+            target_label=target_label,
+            target_is_top=target_id is None,
+            scans=scans,
+            loose_files=files,
+            grouping="flat",
+        )
+        if not await await_blocking(dlg.exec):
+            return
+        await self._run_folder_plan(
+            dlg.plan(), target_id=target_id, target_label=target_label, mode=dlg.grouping
+        )
+
+    def _ask_batch_failed(self, where: str, count: int, exc: BaseException) -> str:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Upload folder")
+        box.setText(f"Could not upload {count:,} file(s) into “{where}”.")
+        box.setInformativeText(
+            f"{exc}\n\nThis batch was not kept. Everything uploaded before it stays."
+        )
+        retry = box.addButton("Retry", QMessageBox.AcceptRole)
+        skip = box.addButton("Skip this batch", QMessageBox.DestructiveRole)
+        box.addButton("Stop", QMessageBox.RejectRole)
+        box.setDefaultButton(retry)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is retry:
+            return "retry"
+        if clicked is skip:
+            return "skip"
+        return "stop"
+
+    async def _run_folder_plan(
+        self,
+        plan: Any,
+        *,
+        target_id: str | None,
+        target_label: str,
+        mode: str,
+    ) -> None:
+        """Make the folders, then upload one batch at a time.
+
+        Each batch is all-or-nothing on the server, so a failure or Cancel only
+        loses the batch in progress — earlier folders stay uploaded.
+        """
+        from tahmeed.services.records_folder_upload import FolderResolver
+
+        class _Stop(Exception):
+            pass
+
+        file_date = upload_file_date(mode, self._file_as.date())
+        total_files = plan.file_count
+        total_batches = len(plan.batches)
+        done_files = 0
+        skipped: list[str] = []
+        outcome = "done"
+        resolver: FolderResolver | None = None
+        with UploadBusy(
+            self, "Preparing folders…", title="Records upload", cancellable=True
+        ) as busy:
+            try:
+                resolver = FolderResolver(
+                    await busy.await_or_cancel(list_custom_folders()),
+                    create=lambda label, parent: create_custom_folder(
+                        label, parent_id=parent
+                    ),
+                    relist=list_custom_folders,
+                )
+                n_folders = len(plan.folders)
+                for i, rel in enumerate(plan.folders, 1):
+                    busy.update(
+                        f"Creating folders… {i:,} of {n_folders:,}\n" + " › ".join(rel),
+                        value=i,
+                        maximum=n_folders,
+                    )
+                    await busy.await_or_cancel(resolver.ensure(target_id, rel))
+                # Pipeline: while the server files batch N, batch N+1 is
+                # already on the wire, so the line never sits idle.
+                pending: tuple[Any, Any] | None = None  # (task, batch)
+
+                async def _single(batch: Any, folder_id: str, label: str) -> None:
+                    """Send + file one batch on its own (retry path)."""
+                    await upload_record_files(
+                        batch.paths,
+                        kind="custom",
+                        folder_id=folder_id,
+                        file_date=file_date,
+                        grouping=mode,
+                        on_progress=busy.transfer_callback(destination=label),
+                        should_cancel=busy.should_cancel,
+                        connections=FOLDER_UPLOAD_CONNECTIONS,
+                    )
+
+                async def _raise(exc: BaseException) -> None:
+                    raise exc
+
+                async def _settle(task: Any, batch: Any) -> None:
+                    """Wait for a batch being filed; on failure ask what to do."""
+                    nonlocal done_files
+                    where = " › ".join((target_label,) + batch.rel)
+                    try:
+                        await task
+                        done_files += len(batch.paths)
+                        return
+                    except (UploadCancelled, InterruptedError):
+                        raise
+                    except Exception as exc:
+                        if busy.should_cancel():
+                            raise UploadCancelled() from exc
+                        error: BaseException = exc
+                    while True:
+                        choice = await await_blocking(
+                            lambda w=where, n=len(batch.paths), e=error: (
+                                self._ask_batch_failed(w, n, e)
+                            )
+                        )
+                        if choice == "skip":
+                            skipped.append(f"{where} ({len(batch.paths):,} files)")
+                            return
+                        if choice == "stop":
+                            raise _Stop() from error
+                        try:
+                            folder_id = await busy.await_or_cancel(
+                                resolver.ensure(target_id, batch.rel)
+                            )
+                            await _single(batch, folder_id or "", f"{where}  ·  retry")
+                            done_files += len(batch.paths)
+                            return
+                        except (UploadCancelled, InterruptedError):
+                            raise
+                        except Exception as exc:
+                            if busy.should_cancel():
+                                raise UploadCancelled() from exc
+                            error = exc
+
+                try:
+                    for bi, batch in enumerate(plan.batches, 1):
+                        where = " › ".join((target_label,) + batch.rel)
+                        busy.raise_if_cancelled()
+                        folder_id = await busy.await_or_cancel(
+                            resolver.ensure(target_id, batch.rel)
+                        )
+                        on_progress = busy.transfer_callback(
+                            destination=(
+                                f"{where}  ·  batch {bi:,} of {total_batches:,}  ·  "
+                                f"{done_files:,} of {total_files:,} files done"
+                            )
+                        )
+                        try:
+                            staged = await stage_record_files(
+                                batch.paths,
+                                on_progress=on_progress,
+                                should_cancel=busy.should_cancel,
+                                connections=FOLDER_UPLOAD_CONNECTIONS,
+                            )
+                        except (UploadCancelled, InterruptedError):
+                            raise
+                        except Exception as exc:
+                            if busy.should_cancel():
+                                raise UploadCancelled() from exc
+                            staged = None
+                            send_error: BaseException = exc
+                        # The previous batch must be filed before the next
+                        # starts filing (keeps errors in order).
+                        if pending is not None:
+                            prev_task, prev_batch = pending
+                            pending = None
+                            try:
+                                await _settle(prev_task, prev_batch)
+                            except BaseException:
+                                # Stopping: drop what was sent for this batch.
+                                if staged is not None:
+                                    await staged.discard()
+                                raise
+                        if staged is None:
+                            await _settle(_raise(send_error), batch)
+                            continue
+                        if staged.upload_ids is None:
+                            # Old server without chunked uploads: plain path.
+                            await _settle(
+                                _single(batch, folder_id or "", where), batch
+                            )
+                            continue
+                        pending = (
+                            create_task(
+                                finalize_record_files(
+                                    staged,
+                                    kind="custom",
+                                    folder_id=folder_id or "",
+                                    file_date=file_date,
+                                    grouping=mode,
+                                    should_cancel=busy.should_cancel,
+                                )
+                            ),
+                            batch,
+                        )
+                    if pending is not None:
+                        busy.update(
+                            f"Saving the last batch on the server…\n"
+                            f"{' › '.join((target_label,) + pending[1].rel)}"
+                        )
+                        prev_task, prev_batch = pending
+                        pending = None
+                        await _settle(prev_task, prev_batch)
+                finally:
+                    if pending is not None:
+                        # Cancel / stop while a batch was filing: let it finish
+                        # (it commits or rolls itself back) and count it.
+                        prev_task, prev_batch = pending
+                        try:
+                            await prev_task
+                            done_files += len(prev_batch.paths)
+                        except BaseException:
+                            pass
+            except (UploadCancelled, InterruptedError):
+                outcome = "cancelled"
+            except _Stop:
+                outcome = "stopped"
+            except Exception as exc:
+                outcome = "failed"
+                skipped.append(str(exc))
+        await self.refresh()
+        made = resolver.created if resolver else 0
+        head = (
+            f"Uploaded {done_files:,} of {total_files:,} file(s) into {target_label}"
+            f" · {made:,} new folder(s)"
+        )
+        self._status.setText(head)
+        lines = [head + "."]
+        if outcome == "cancelled":
+            lines.append(
+                "Cancelled — the batch in progress was removed; "
+                "files uploaded before it stay."
+            )
+        elif outcome == "stopped":
+            lines.append("Stopped after a failed batch; files uploaded before it stay.")
+        elif outcome == "failed":
+            lines.append("The upload stopped early; files uploaded before that stay.")
+        if skipped:
+            lines.append("\nNot uploaded:")
+            lines.extend(f"• {s}" for s in skipped[:12])
+            if len(skipped) > 12:
+                lines.append(f"…and {len(skipped) - 12} more")
+        if outcome == "done" and not skipped:
+            QMessageBox.information(self, "Upload folder", "\n".join(lines))
+        else:
+            QMessageBox.warning(self, "Upload folder", "\n".join(lines))
 
     def _folder_label_for_pack(self, folder: dict[str, Any] | None = None) -> str:
         src = folder if folder is not None else self._selected

@@ -445,6 +445,16 @@ class ChunkedUploader:
         # False once the server answers 404 to the bundle route (older API).
         self.bundles_supported: bool | None = None
         self.staged: list[str] = []
+        # API worker processes, as the server reports them (0 = not told).
+        self.server_workers = 0
+
+    def _note_workers(self, reply: object) -> None:
+        try:
+            n = int((reply or {}).get("workers") or 0)  # type: ignore[union-attr]
+        except (TypeError, ValueError, AttributeError):
+            return
+        if n > 0:
+            self.server_workers = n
 
     def _check(self) -> None:
         if self._should_cancel is not None and self._should_cancel():
@@ -474,6 +484,7 @@ class ChunkedUploader:
                 return None
             raise
         self.supported = True
+        self._note_workers(session)
         upload_id = str(session["upload_id"])
         self.staged.append(upload_id)
         step = int(session["chunk_size"])
@@ -563,6 +574,7 @@ class ChunkedUploader:
             raise ApiError(502, "bad_bundle_reply", "Server staged the wrong number of files")
         self.bundles_supported = True
         self.supported = True
+        self._note_workers(result)
         self.staged.extend(ids)
         if self._progress is not None:
             for name in names:

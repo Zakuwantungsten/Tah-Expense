@@ -8,8 +8,10 @@ Type=simple
 User=tahmeed-api
 Group=tahmeed-api
 WorkingDirectory=/opt/tahmeed-api/current/backend
+# Default worker count; TAHMEED_API_WORKERS in the env file overrides it.
+Environment=TAHMEED_API_WORKERS=3
 EnvironmentFile=/etc/tahmeed-api/tahmeed-api.env
-ExecStart=/opt/tahmeed-api/current/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers
+ExecStart=/opt/tahmeed-api/current/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --workers ${TAHMEED_API_WORKERS}
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s

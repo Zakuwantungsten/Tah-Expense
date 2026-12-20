@@ -9,7 +9,7 @@ from .config import Settings
 
 class Database:
     def __init__(self, settings: Settings) -> None:
-        # One client per process. Three workers cap the pool at 60.
+        # One client per process: TAHMEED_API_WORKERS x 20 connections at most.
         self.client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(
             settings.mongodb_uri,
             appname="tahmeed-api",

@@ -282,6 +282,7 @@ async def upload_record_files(
     on_progress: Any | None = None,
     should_cancel: Any | None = None,
     grouping: str = "",
+    connections: int | None = None,
 ) -> dict[str, Any]:
     """Parallel chunked Records upload with live progress + all-or-nothing rollback.
 
@@ -289,47 +290,135 @@ async def upload_record_files(
     chunks are on the wire. ``should_cancel()`` returning True aborts in-flight
     work and discards anything already staged or saved. No per-file size cap.
     """
-    import httpx
-
-    from pathlib import Path
-
-    from tahmeed.services.chunked_transfer import (
-        TransferProgress,
-        progress_heartbeat,
-        stage_files,
-        staged_form,
+    staged = await stage_record_files(
+        paths,
+        on_progress=on_progress,
+        should_cancel=should_cancel,
+        connections=connections,
     )
-
-    readable = [str(p) for p in paths if Path(p).is_file()]
-    if not readable:
-        raise ValueError("No readable files selected")
-    sizes = [Path(p).stat().st_size for p in readable]
-    bytes_total = int(sum(sizes))
-    progress = TransferProgress(
-        bytes_total=bytes_total, files_total=len(readable), on_progress=on_progress
-    )
-    progress.emit(force=True)
-
-    def _cancelled() -> bool:
-        return bool(should_cancel is not None and should_cancel())
-
-    upload_ids, uploader = await stage_files(
-        readable, progress=progress, should_cancel=should_cancel
-    )
-    if upload_ids is None:
+    if staged.upload_ids is None:
         return await _upload_record_files_multipart(
-            readable,
+            staged.paths,
             kind=kind,
             ref_key=ref_key,
             folder_id=folder_id,
             note=note,
             file_date=file_date,
             grouping=grouping,
-            progress=progress,
+            progress=staged.progress,
             should_cancel=should_cancel,
         )
+    return await finalize_record_files(
+        staged,
+        kind=kind,
+        ref_key=ref_key,
+        folder_id=folder_id,
+        note=note,
+        file_date=file_date,
+        grouping=grouping,
+        should_cancel=should_cancel,
+    )
 
-    groups = _finalize_groups(upload_ids, sizes)
+
+class StagedRecords:
+    """Files sent to the server's holding area, not yet filed in Records.
+
+    ``upload_ids`` is ``None`` when the server has no chunked API (then use
+    :func:`upload_record_files`, which falls back to multipart). Call
+    :func:`finalize_record_files` to file them, or :meth:`discard` to drop them.
+    """
+
+    def __init__(
+        self,
+        *,
+        paths: list[str],
+        sizes: list[int],
+        upload_ids: list[str] | None,
+        uploader: Any,
+        progress: Any,
+    ) -> None:
+        self.paths = paths
+        self.sizes = sizes
+        self.upload_ids = upload_ids
+        self.uploader = uploader
+        self.progress = progress
+
+    @property
+    def bytes_total(self) -> int:
+        return int(sum(self.sizes))
+
+    async def discard(self) -> None:
+        if self.uploader is not None:
+            await self.uploader.discard_all()
+
+
+async def stage_record_files(
+    paths: list[str],
+    *,
+    on_progress: Any | None = None,
+    should_cancel: Any | None = None,
+    connections: int | None = None,
+) -> StagedRecords:
+    """Send *paths* to the server in parallel chunks / bundles (no filing yet)."""
+    from pathlib import Path
+
+    from tahmeed.services.chunked_transfer import (
+        UPLOAD_CONNECTIONS,
+        TransferProgress,
+        stage_files,
+    )
+
+    readable = [str(p) for p in paths if Path(p).is_file()]
+    if not readable:
+        raise ValueError("No readable files selected")
+    sizes = [Path(p).stat().st_size for p in readable]
+    progress = TransferProgress(
+        bytes_total=int(sum(sizes)), files_total=len(readable), on_progress=on_progress
+    )
+    progress.emit(force=True)
+    upload_ids, uploader = await stage_files(
+        readable,
+        progress=progress,
+        should_cancel=should_cancel,
+        connections=connections or UPLOAD_CONNECTIONS,
+    )
+    return StagedRecords(
+        paths=readable,
+        sizes=sizes,
+        upload_ids=upload_ids,
+        uploader=uploader,
+        progress=progress,
+    )
+
+
+def finalize_parallel(uploader: Any) -> int:
+    """Filing requests to run at once: one per API worker the server reports."""
+    reported = int(getattr(uploader, "server_workers", 0) or 0)
+    return max(FINALIZE_CONCURRENCY, min(reported, 16))
+
+
+async def finalize_record_files(
+    staged: StagedRecords,
+    *,
+    kind: str,
+    ref_key: str = "",
+    folder_id: str = "",
+    note: str = "",
+    file_date: str = "",
+    grouping: str = "",
+    should_cancel: Any | None = None,
+) -> dict[str, Any]:
+    """File staged uploads into a Records folder — all or nothing."""
+    import asyncio
+
+    import httpx
+
+    from tahmeed.services.chunked_transfer import progress_heartbeat, staged_form
+
+    upload_ids = list(staged.upload_ids or [])
+    uploader = staged.uploader
+    progress = staged.progress
+    groups = _finalize_groups(upload_ids, staged.sizes)
     saved_ids: list[str] = []
     saved_files: list[dict[str, Any]] = []
     destination: dict[str, Any] = {}
@@ -337,10 +426,11 @@ async def upload_record_files(
     note_clean = (note or "").strip()
     note_file: dict[str, Any] | None = None
     committed = False
-    progress.set_phase("finishing")
-    import asyncio
 
-    finalize_gate = asyncio.Semaphore(FINALIZE_CONCURRENCY)
+    def _cancelled() -> bool:
+        return bool(should_cancel is not None and should_cancel())
+
+    finalize_gate = asyncio.Semaphore(finalize_parallel(uploader))
 
     async def _finalize(group: list[str], *, last: bool) -> None:
         nonlocal destination, filed, note_file
@@ -373,10 +463,12 @@ async def upload_record_files(
             if fid:
                 saved_ids.append(fid)
 
+    if progress is not None:
+        progress.set_phase("finishing")
     try:
         async with progress_heartbeat(progress):
-            # Server-side saving is per-file disk + DB work: run a few groups
-            # at once, then the note-carrying last group once they all landed.
+            # Server-side saving is per-file disk + DB work: run one group per
+            # API worker, then the note-carrying last group once they landed.
             head, tail = groups[:-1], groups[-1]
             if head:
                 results = await asyncio.gather(
@@ -398,7 +490,8 @@ async def upload_record_files(
                     await discard_record_upload_batch(saved_ids)
                 except Exception:
                     pass
-    progress.set_phase("done")
+    if progress is not None:
+        progress.set_phase("done")
     return {
         "files": saved_files,
         "total": len(saved_files),
@@ -407,7 +500,7 @@ async def upload_record_files(
         "grouping": (grouping or "").strip(),
         "note_file": note_file,
         "atomic": True,
-        "bytes_total": bytes_total,
+        "bytes_total": staged.bytes_total,
     }
 
 

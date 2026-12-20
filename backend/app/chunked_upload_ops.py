@@ -57,6 +57,19 @@ BUNDLE_MAX_FILES = 128
 _BUNDLE_MANIFEST_MAX = 256 * 1024
 
 
+def api_workers() -> int:
+    """API worker processes (same setting the start command uses).
+
+    Sent to the desktop with every upload session so it runs as many
+    "save these files" requests at once as there are workers to serve them.
+    """
+    for key in ("TAHMEED_API_WORKERS", "WEB_CONCURRENCY"):
+        raw = (os.environ.get(key) or "").strip()
+        if raw.isdigit() and int(raw) > 0:
+            return min(int(raw), 64)
+    return 3
+
+
 class ChunkedUploadError(ValueError):
     def __init__(self, message: str, *, code: str, status: int = 422) -> None:
         super().__init__(message)
@@ -277,6 +290,7 @@ def create_session(
         "chunk_size": CHUNK_SIZE,
         "chunk_count": meta["chunk_count"],
         "received": [],
+        "workers": api_workers(),
     }
 
 
@@ -415,6 +429,12 @@ def read_completed_uploads(
         (str(meta["filename"]), (folder / _DATA).read_bytes())
         for folder, meta in sessions
     ]
+
+
+def staged_data_path(base: Path, upload_id: str, *, owner: str) -> Path:
+    """The assembled bytes of a finished session (to move, not re-write)."""
+    folder, _meta = _load_owned(base, upload_id, owner)
+    return folder / _DATA
 
 
 def discard_sessions(base: Path, upload_ids: list[str], *, owner: str) -> int:

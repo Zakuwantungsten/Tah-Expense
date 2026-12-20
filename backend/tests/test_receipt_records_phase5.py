@@ -20,6 +20,7 @@ from app.receipt_records_ops import (
     list_custom_folders,
     list_record_destinations,
     list_record_files,
+    move_custom_folder,
     resolve_record_destination,
     store_record_file_bytes,
 )
@@ -300,6 +301,36 @@ async def test_nested_custom_folder_path_and_disk(tmp_path: Path) -> None:
     again = await ensure_custom_folder_path(db, path="Contracts/2026")
     assert again["id"] == leaf["id"]
     assert len(await list_custom_folders(db)) == 2
+
+
+@pytest.mark.asyncio
+async def test_custom_folder_limits_fit_big_imported_trees(tmp_path: Path) -> None:
+    """Deep paths, long names and 500+ folders (a whole receipts drive) fit."""
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    deep = await ensure_custom_folder_path(
+        db, path="/".join(f"L{i}" for i in range(20))
+    )
+    assert deep["depth"] == 19
+    long_name = "Bank - Cheques & Payment Orders " + "x" * 180
+    made = await create_custom_folder(db, label=long_name, parent_id=deep["id"])
+    assert made["label"] == long_name
+    root = await create_custom_folder(db, label="Sorted")
+    for i in range(520):
+        await create_custom_folder(db, label=f"Folder {i}", parent_id=root["id"])
+    assert len(await list_custom_folders(db)) == 21 + 1 + 520
+    # A 12-deep tree can still be moved under the 20-deep one (chain > 12).
+    branch = await ensure_custom_folder_path(
+        db, path="/".join(f"B{i}" for i in range(12))
+    )
+    top = next(
+        f for f in await list_custom_folders(db)
+        if f["label"] == "B0" and not f.get("parent_id")
+    )
+    await move_custom_folder(db, base, ObjectId(top["id"]), parent_id=deep["id"])
+    moved = next(f for f in await list_custom_folders(db) if f["id"] == branch["id"])
+    assert moved["depth"] == 31
 
 
 @pytest.mark.asyncio
@@ -725,3 +756,49 @@ async def test_move_folder_relocates_subtree_and_browse_copies(tmp_path: Path) -
         await move_custom_folder(db, base, ObjectId(folder["id"]), parent_id=sub["id"])
     top = await move_custom_folder(db, base, ObjectId(folder["id"]), parent_id=None)
     assert top["display_label"] == "Covernotes"
+
+
+@pytest.mark.asyncio
+async def test_staged_file_is_moved_and_browse_entry_is_a_link(tmp_path: Path) -> None:
+    """Chunked uploads: no second write, and Records takes the space once."""
+    import os
+
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    folder = await create_custom_folder(db, label="Docs")
+    dest = await resolve_record_destination(db, kind="custom", folder_id=folder["id"])
+    staged = tmp_path / "data.part"
+    body = b"%PDF-1.4 staged body"
+    staged.write_bytes(body)
+    meta = await store_record_file_bytes(
+        db, base, filename="a.pdf", content=body, destination=dest, staged_path=staged
+    )
+    primary = base / Path(*meta["stored_path"].split("/"))
+    browse = base / Path(*meta["record"]["path"].split("/"))
+    assert not staged.exists()  # moved, not copied
+    assert primary.read_bytes() == body
+    assert os.path.samefile(primary, browse)  # hard link → one copy on disk
+    # Deleting the browse entry keeps the primary file.
+    browse.unlink()
+    assert primary.read_bytes() == body
+
+
+@pytest.mark.asyncio
+async def test_changed_bytes_are_written_not_moved(tmp_path: Path) -> None:
+    """JPEG EXIF is stripped, so the staged original must not be stored."""
+    db = FakeDB()
+    base = tmp_path / "attachments"
+    ensure_records_workspace(base)
+    folder = await create_custom_folder(db, label="Pics")
+    dest = await resolve_record_destination(db, kind="custom", folder_id=folder["id"])
+    exif = b"\xff\xe1\x00\x08Exif\x00\x00"
+    body = b"\xff\xd8" + exif + b"\xff\xda\x00\x02DATA\xff\xd9"
+    staged = tmp_path / "data.part"
+    staged.write_bytes(body)
+    meta = await store_record_file_bytes(
+        db, base, filename="p.jpg", content=body, destination=dest, staged_path=staged
+    )
+    primary = base / Path(*meta["stored_path"].split("/"))
+    assert staged.exists()  # left for the session cleanup
+    assert b"Exif" not in primary.read_bytes()

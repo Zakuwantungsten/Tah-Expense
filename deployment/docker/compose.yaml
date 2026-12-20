@@ -31,17 +31,16 @@ services:
       # Linux VPS: use host DNS/routing so apt / MongoDB repo / PyPI resolve
       # during build (avoids flaky Docker-bridge DNS and long download hangs).
       network: host
+    # Worker processes come from TAHMEED_API_WORKERS in tahmeed-api.env
+    # (default 3). The API tells the desktop the same number so uploads file
+    # that many batches at once. Rule of thumb: one per CPU core.
     command:
-      - uvicorn
-      - app.main:app
-      - --host
-      - 127.0.0.1
-      - --port
-      - "8000"
-      - --proxy-headers
-      - --no-server-header
-      - --workers
-      - "3"
+      - sh
+      - -c
+      - >-
+        exec uvicorn app.main:app --host 127.0.0.1 --port 8000
+        --proxy-headers --no-server-header
+        --workers "$${TAHMEED_API_WORKERS:-3}"
     healthcheck:
       test:
         - CMD

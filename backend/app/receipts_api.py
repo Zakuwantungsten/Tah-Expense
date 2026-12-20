@@ -24,6 +24,7 @@ from .audit_ops import record_operation_event
 from .chunked_upload_ops import (
     BUNDLE_MAX_BYTES,
     ChunkedUploadError,
+    api_workers,
     create_session as create_chunked_session,
     discard_session as discard_chunked_session,
     discard_sessions as discard_chunked_sessions,
@@ -32,6 +33,7 @@ from .chunked_upload_ops import (
     read_completed_uploads,
     session_status as chunked_session_status,
     stage_bundle,
+    staged_data_path,
     write_chunk as write_chunked_part,
 )
 from .dependencies import Authenticated, Manager, require_roles
@@ -213,12 +215,12 @@ class ReceiptRematerializeBody(BaseModel):
 
 
 class RecordFolderCreate(BaseModel):
-    label: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=255)
     parent_id: str | None = None
 
 
 class RecordFolderRename(BaseModel):
-    label: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=255)
 
 
 class RecordsPackBody(BaseModel):
@@ -1258,7 +1260,7 @@ async def post_chunked_upload_bundle(request: Request, actor: DeskActor) -> dict
         raise _chunked_api_error(exc) from None
     except OSError as exc:
         raise ApiError(500, "storage_error", "Could not stage upload") from exc
-    return {"items": items}
+    return {"items": items, "workers": api_workers()}
 
 
 @receipts.get("/uploads/{upload_id}")
@@ -1326,9 +1328,14 @@ async def _read_upload_batch(
     if (upload_ids or "").strip():
         try:
             staged_ids = parse_upload_ids(upload_ids)
+            # Reading every staged file is disk work: keep it off the event
+            # loop so this worker goes on taking other users' requests.
             uploads.extend(
-                read_completed_uploads(
-                    base, staged_ids, owner=_chunk_owner(actor or {})
+                await asyncio.to_thread(
+                    read_completed_uploads,
+                    base,
+                    staged_ids,
+                    owner=_chunk_owner(actor or {}),
                 )
             )
         except ChunkedUploadError as exc:
@@ -2060,8 +2067,24 @@ async def post_records_upload(
     uploads, staged_ids = await _read_upload_batch(
         files, upload_ids=upload_ids, base=base, actor=actor
     )
+    # Staged (chunked) files follow any multipart ones; their assembled file
+    # is moved into place instead of being written a second time.
+    first_staged = len(uploads) - len(staged_ids)
+    staged_paths: list[Any] = []
+    for uid in staged_ids:
+        try:
+            staged_paths.append(
+                staged_data_path(base, uid, owner=_chunk_owner(actor))
+            )
+        except ChunkedUploadError:
+            staged_paths.append(None)
     try:
-        for filename, content in uploads:
+        for position, (filename, content) in enumerate(uploads):
+            staged_path = (
+                staged_paths[position - first_staged]
+                if position >= first_staged
+                else None
+            )
             try:
                 meta = await store_record_file_bytes(
                     db,
@@ -2075,6 +2098,7 @@ async def post_records_upload(
                     claimed_content_type=None,
                     file_date=filed_on,
                     grouping=mode,
+                    staged_path=staged_path,
                 )
             except ValueError as exc:
                 discard_chunked_sessions(base, staged_ids, owner=_chunk_owner(actor))

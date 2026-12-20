@@ -7,6 +7,7 @@ browse copy under ``records/<kind>/<slug>/YYYY/MM/``. Custom folders live in
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import re
@@ -181,6 +182,11 @@ async def list_record_groupings(db: Any) -> dict[str, str]:
 
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+# Custom folder limits. Big imported trees (a whole receipts drive with
+# hundreds of nested folders) must fit; Windows itself allows 255-char names.
+MAX_FOLDER_DEPTH = 32
+MAX_FOLDER_LABEL = 255
 _HEX24 = re.compile(r"^[0-9a-f]{24}$", re.IGNORECASE)
 
 
@@ -296,11 +302,11 @@ def _serialize_folder(
 
 
 async def _folder_ancestry(db: Any, doc: dict[str, Any]) -> list[dict[str, Any]]:
-    """Root → leaf chain for a custom folder (max depth 8)."""
+    """Root → leaf chain for a custom folder (up to ``MAX_FOLDER_DEPTH``)."""
     chain = [doc]
     seen = {doc.get("_id")}
     parent_raw = doc.get("parent_id")
-    for _ in range(8):
+    for _ in range(MAX_FOLDER_DEPTH):
         if parent_raw in (None, ""):
             break
         try:
@@ -343,7 +349,7 @@ async def list_custom_folders(db: Any, *, include_deleted: bool = False) -> list
     if not include_deleted:
         query["deleted_at"] = None
     cursor = db.receipt_record_folders.find(query).sort([("label", 1)])
-    docs = await cursor.to_list(length=500)
+    docs = await cursor.to_list(length=None)
     rows = [await _serialize_folder_with_path(db, doc) for doc in docs]
     # Depth-first: parents before children, stable by display path
     rows.sort(
@@ -365,7 +371,7 @@ async def create_custom_folder(
     clean = " ".join((label or "").split())
     if not clean:
         raise ValueError("Folder label is required")
-    if len(clean) > 120:
+    if len(clean) > MAX_FOLDER_LABEL:
         raise ValueError("Folder label is too long")
     if "/" in clean or "\\" in clean:
         raise ValueError(
@@ -387,8 +393,10 @@ async def create_custom_folder(
         if not parent_doc:
             raise ValueError("Parent custom folder not found")
         ancestry = await _folder_ancestry(db, parent_doc)
-        if len(ancestry) >= 8:
-            raise ValueError("Custom folder nesting is limited to 8 levels")
+        if len(ancestry) >= MAX_FOLDER_DEPTH:
+            raise ValueError(
+                f"Custom folder nesting is limited to {MAX_FOLDER_DEPTH} levels"
+            )
 
     slug = record_slug(clean)
     clash_query: dict[str, Any] = {
@@ -436,8 +444,10 @@ async def ensure_custom_folder_path(
     segments = _split_folder_path(path)
     if not segments:
         raise ValueError("Folder path is required")
-    if len(segments) > 8:
-        raise ValueError("Custom folder nesting is limited to 8 levels")
+    if len(segments) > MAX_FOLDER_DEPTH:
+        raise ValueError(
+            f"Custom folder nesting is limited to {MAX_FOLDER_DEPTH} levels"
+        )
     parent_id: ObjectId | None = None
     current: dict[str, Any] | None = None
     for segment in segments:
@@ -479,7 +489,7 @@ async def rename_custom_folder(
     clean = " ".join((label or "").split())
     if not clean:
         raise ValueError("Folder label is required")
-    if len(clean) > 120:
+    if len(clean) > MAX_FOLDER_LABEL:
         raise ValueError("Folder label is too long")
     if "/" in clean or "\\" in clean:
         raise ValueError("Folder name cannot contain /")
@@ -579,7 +589,7 @@ async def delete_custom_folder(
     # Cascade: collect this folder + all descendants, trash files, soft-delete folders.
     all_docs = await db.receipt_record_folders.find(
         {"kind": "custom", "deleted_at": None}
-    ).to_list(length=5000)
+    ).to_list(length=None)
     by_parent: dict[str, list[dict[str, Any]]] = {}
     for row in all_docs:
         pid = str(row.get("parent_id") or "")
@@ -609,7 +619,7 @@ async def delete_custom_folder(
             "trashed": {"$ne": True},
         },
         {"_id": 1},
-    ).to_list(length=5000)
+    ).to_list(length=None)
     file_ids = [str(d.get("_id") or "") for d in file_docs if d.get("_id")]
 
     from .receipt_ops import trash_receipt_files
@@ -671,7 +681,11 @@ def _folder_chain(folders: dict[str, dict[str, Any]], folder_id: str) -> list[di
     chain: list[dict[str, Any]] = []
     cur = folders.get(str(folder_id or ""))
     seen: set[str] = set()
-    while cur is not None and str(cur["_id"]) not in seen and len(chain) < 12:
+    while (
+        cur is not None
+        and str(cur["_id"]) not in seen
+        and len(chain) <= MAX_FOLDER_DEPTH
+    ):
         seen.add(str(cur["_id"]))
         chain.insert(0, cur)
         cur = folders.get(str(cur.get("parent_id") or ""))
@@ -819,13 +833,15 @@ async def move_custom_folder(
             raise ValueError("A folder cannot be moved into itself or its own subfolder")
     if str(doc.get("parent_id") or "") == str(target or ""):
         raise ValueError(f"“{doc.get('label')}” is already there")
-    # Depth: target chain + this subtree's height must stay within 8 levels.
+    # Depth: target chain + this subtree's height must stay within the limit.
     height = max(
         len(_folder_chain(folders, f)) - len(_folder_chain(folders, key)) + 1 for f in subtree
     )
     base_depth = len(_folder_chain(folders, target)) if target else 0
-    if base_depth + height > 8:
-        raise ValueError("Custom folder nesting is limited to 8 levels")
+    if base_depth + height > MAX_FOLDER_DEPTH:
+        raise ValueError(
+            f"Custom folder nesting is limited to {MAX_FOLDER_DEPTH} levels"
+        )
     slug = str(doc.get("slug") or "")
     clash = next(
         (
@@ -1316,6 +1332,54 @@ def _records_browse_rel(
     )
 
 
+def link_or_copy(src: Path, dest: Path) -> None:
+    """Hard-link *dest* to *src* (same bytes, no extra disk); copy if not possible.
+
+    Records' browse tree and ``files/`` live on one disk, so a link normally
+    works. Deleting either name leaves the other intact.
+    """
+    try:
+        if dest.exists() or dest.is_symlink():
+            dest.unlink()
+        os.link(src, dest)
+    except OSError:
+        shutil.copy2(src, dest)
+
+
+def _write_record_bytes(
+    content: bytes,
+    *,
+    staging: Path,
+    dest_file: Path,
+    browse_abs: Path,
+    staged_path: Path | None,
+) -> str:
+    """Store the bytes (move the staged file when possible); return SHA-256."""
+    checksum = hashlib.sha256(content).hexdigest()
+    try:
+        moved = False
+        if staged_path is not None:
+            try:
+                if staged_path.stat().st_size == len(content):
+                    os.replace(staged_path, dest_file)
+                    moved = True
+            except OSError:
+                moved = False
+        if not moved:
+            staging.write_bytes(content)
+            os.replace(staging, dest_file)
+        browse_abs.parent.mkdir(parents=True, exist_ok=True)
+        if browse_abs.resolve() != dest_file.resolve():
+            link_or_copy(dest_file, browse_abs)
+    except OSError:
+        try:
+            staging.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return checksum
+
+
 async def store_record_file_bytes(
     db: Any,
     base: Path,
@@ -1328,18 +1392,30 @@ async def store_record_file_bytes(
     claimed_content_type: str | None = None,
     file_date: date | datetime | str | None = None,
     grouping: str = DEFAULT_RECORD_GROUPING,
+    staged_path: Path | None = None,
 ) -> dict[str, Any]:
     """Validate, store under ``files/``, materialize under ``records/…``, index.
 
     ``file_date`` + ``grouping`` pick the browse folder (``YYYY/MM/DD``,
     ``YYYY/MM``, ``YYYY`` or none). ``uploaded_at`` remains the real upload
     timestamp; ``file_date`` is always kept as information.
+
+    ``staged_path`` is the chunked-upload file holding *content*: when the
+    bytes pass validation unchanged it is moved into ``files/`` (no second
+    write). The ``records/…`` browse entry is a hard link to the same bytes,
+    so a Records file takes its size on disk once, not twice.
+
+    Validation, hashing and disk writes run in a worker thread so the API
+    worker keeps serving other requests (chunks, other users) meanwhile.
     """
     mode = normalize_record_grouping(grouping, strict=True)
     ensure_records_workspace(base)
     try:
-        checked = validate_receipt_upload(
-            filename, content, claimed_content_type=claimed_content_type
+        checked = await asyncio.to_thread(
+            validate_receipt_upload,
+            filename,
+            content,
+            claimed_content_type=claimed_content_type,
         )
     except UploadSecurityError as exc:
         await quarantine_rejected_upload(
@@ -1355,6 +1431,9 @@ async def store_record_file_bytes(
         raise ValueError(str(exc)) from exc
 
     original_name = checked["filename"]
+    # JPEG EXIF stripping returns new bytes; anything else is the very same
+    # object, so the staged file on disk is exactly what gets stored.
+    unchanged = checked["content"] is content
     content = checked["content"]
     content_type = checked["content_type"]
 
@@ -1364,7 +1443,6 @@ async def store_record_file_bytes(
     workspace = ensure_records_workspace(base)
     staging = workspace["staging"] / f"record_{file_id}.part"
     dest_file = workspace["files"] / stored_name
-    checksum = hashlib.sha256(content).hexdigest()
     now = utcnow()
     filed_on = parse_record_file_date(file_date)
     filed_at = datetime(filed_on.year, filed_on.month, filed_on.day, tzinfo=UTC)
@@ -1373,18 +1451,14 @@ async def store_record_file_bytes(
     )
     browse_abs = attachments_root(base) / Path(*browse_rel.split("/"))
 
-    try:
-        staging.write_bytes(content)
-        os.replace(staging, dest_file)
-        browse_abs.parent.mkdir(parents=True, exist_ok=True)
-        if browse_abs.resolve() != dest_file.resolve():
-            shutil.copy2(dest_file, browse_abs)
-    except OSError:
-        try:
-            staging.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    checksum = await asyncio.to_thread(
+        _write_record_bytes,
+        content,
+        staging=staging,
+        dest_file=dest_file,
+        browse_abs=browse_abs,
+        staged_path=staged_path if unchanged else None,
+    )
 
     note_clean = " ".join((note or "").split())[:500]
     path_slugs = [
@@ -1507,7 +1581,7 @@ async def move_record_files(
                 skipped += 1
                 continue
             if new_abs.resolve() != src.resolve():
-                shutil.copy2(src, new_abs)
+                link_or_copy(src, new_abs)
         except OSError:
             skipped += 1
             continue
