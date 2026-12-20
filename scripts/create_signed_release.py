@@ -27,6 +27,32 @@ def stable_version(value: str) -> tuple[int, int, int]:
     return tuple(map(int, parts))  # type: ignore[return-value]
 
 
+# The desktop updater rejects a manifest whose notes are longer than this
+# (tahmeed/services/update_service.py), so it must never be raised here alone.
+MANIFEST_NOTES_LIMIT = 20_000
+
+
+def manifest_notes(text: str, limit: int = MANIFEST_NOTES_LIMIT) -> str:
+    """The newest release entries of ``notes.md`` that fit in *limit*.
+
+    ``notes.md`` keeps the whole history, one ``- X.Y.Z: …`` entry per line,
+    newest first. The manifest carries only whole entries from the top, so
+    older ones drop off instead of the signing failing.
+    """
+    kept: list[str] = []
+    size = 0
+    for line in text.splitlines(keepends=True):
+        if size + len(line) > limit:
+            break
+        kept.append(line)
+        size += len(line)
+    if not kept and text.strip():
+        raise SystemExit(
+            f"The newest release note alone exceeds {limit:,} characters."
+        )
+    return "".join(kept)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--installer", type=Path, required=True)
@@ -71,9 +97,7 @@ def main() -> None:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             size += len(chunk)
             digest.update(chunk)
-    notes = args.notes_file.read_text("utf-8")
-    if len(notes) > 20_000:
-        raise SystemExit("Release notes exceed 20,000 characters.")
+    notes = manifest_notes(args.notes_file.read_text("utf-8"))
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = args.output_dir / "version.json"
