@@ -12,7 +12,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from PySide6.QtCore import QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -255,14 +255,45 @@ class ScanPreview(QLabel):
         p.end()
 
 
-class ContextView(QWidget):
-    back = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+def confirmation_parts(m: dict[str, Any]) -> list[tuple[str, str]] | None:
+    """A message holding several confirmations, cut into one part each:
+    ``(label, text)``; the words before the first one come first, unlabelled.
+    ``None`` when it holds one (or the server gave no positions)."""
+    body = m.get("body") or ""
+    pays = [p for p in m.get("payments") or [] if isinstance(p.get("start"), int)]
+    if len(pays) < 2:
+        return None
+    pays.sort(key=lambda p: p["start"])
+    out: list[tuple[str, str]] = []
+    if body[:pays[0]["start"]].strip():
+        out.append(("", body[:pays[0]["start"]]))
+    n = len(pays)
+    for i, p in enumerate(pays):
+        nxt = pays[i + 1]["start"] if i + 1 < n else len(body)
+        ref = str(p.get("ref") or "")
+        ref = "no ref" if ref.startswith("NOREF-") else ref
+        amount = p.get("amount")
+        money = f" · TZS {float(amount):,.0f}" if amount is not None else ""
+        out.append((f"{i + 1} of {n} · {ref}{money}", body[p["start"]:nxt]))
+    return out
+
+
+class ContextView(QWidget):
+    """The full context of a proof. ``compact``: the conversation alone (the
+    pane beside a link dialog): every confirmation is a payment bubble, and
+    clicking one emits ``payment_clicked`` with its refs."""
+
+    back = Signal()
+    payment_clicked = Signal(list)  # refs of the confirmation(s) clicked (compact)
+
+    def __init__(self, parent: QWidget | None = None, *, compact: bool = False) -> None:
         super().__init__(parent)
+        self._compact = compact
+        self._pending_flash = ""
         self.setStyleSheet(f"background:{S.PAGE_BG};")
         self._token = 0
-        self._mode = "around"
+        self._mode = "day" if compact else "around"
         self._day_msgs: list[dict[str, Any]] = []
         self._extra_msgs: dict[str, dict[str, Any]] = {}
         self._anchor = ""
@@ -295,10 +326,13 @@ class ContextView(QWidget):
         body.setStyleSheet(f"background:{S.PAGE_BG};")
         scroll.setWidget(body)
         root = QVBoxLayout(body)
-        root.setContentsMargins(20, 16, 20, 16)
+        root.setContentsMargins(*((0, 0, 0, 0) if self._compact else (20, 16, 20, 16)))
         root.setSpacing(12)
 
-        head = QHBoxLayout()
+        head_w = QWidget()  # hidden in compact mode (its chips are never top-level)
+        head_w.setStyleSheet("background:transparent;")
+        head = QHBoxLayout(head_w)
+        head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(10)
         back = S.ghost_button("← Back", pad="6px 12px")
         back.clicked.connect(self.back)
@@ -321,7 +355,7 @@ class ContextView(QWidget):
         self.change_btn = S.primary_button("Change link", pad="7px 14px")
         self.change_btn.clicked.connect(self._change_link)
         head.addWidget(self.change_btn)
-        root.addLayout(head)
+        root.addWidget(head_w)
 
         cols = QHBoxLayout()
         cols.setSpacing(12)
@@ -353,7 +387,8 @@ class ContextView(QWidget):
         top.setStyleSheet(f"QWidget#convTop {{ background:transparent; border-bottom:1px solid {S.BORDER}; }}")
         tl = QHBoxLayout(top)
         tl.setContentsMargins(12, 10, 12, 10)
-        tl.addWidget(S.label("Conversation", size=13, weight=700))
+        if not self._compact:
+            tl.addWidget(S.label("Conversation", size=13, weight=700))
         tl.addStretch()
         self._mode_pills: dict[str, PillButton] = {}
         for key, text in (("linked", "Linked only"), ("around", "± 5 messages"), ("day", "Whole day")):
@@ -400,7 +435,7 @@ class ContextView(QWidget):
         self.conv_area = QScrollArea()
         self.conv_area.setWidgetResizable(True)
         self.conv_area.setFrameShape(QFrame.NoFrame)
-        self.conv_area.setMinimumHeight(520)
+        self.conv_area.setMinimumHeight(300 if self._compact else 520)
         self.conv_area.setStyleSheet("QScrollArea { background:#FAFBFC; border:none; }")
         cl.addWidget(self.conv_area, 1)
         cols.addWidget(conv, 2)
@@ -472,7 +507,11 @@ class ContextView(QWidget):
         hl.addLayout(self.history)
         root.addWidget(hist)
         root.addStretch()
-        self._set_mode_pills("around")
+        if self._compact:  # the conversation alone
+            for w in (head_w, lw, files, hist):
+                w.hide()
+            root.setStretchFactor(cols, 1)
+        self._set_mode_pills(self._mode)
 
     # ── open
 
@@ -593,7 +632,8 @@ class ContextView(QWidget):
         self._fill_history(reg, link, pays)
         from tahmeed.ui.async_utils import schedule_coro
 
-        schedule_coro(self._load_history(token, [p["ref"] for p in pays]))
+        if not self._compact:
+            schedule_coro(self._load_history(token, [p["ref"] for p in pays]))
         if not self._anchor:
             self._render_conversation()
             self._fill_files()
@@ -616,6 +656,11 @@ class ContextView(QWidget):
         if token != self._token:
             return
         self._render_conversation()
+        if self._compact:
+            mid, self._pending_flash = self._pending_flash or self._anchor, ""
+            if mid in self._bubbles:
+                self._flash(mid)
+            return
         self._fill_files()
 
     def _clear(self, lay) -> None:
@@ -761,7 +806,8 @@ class ContextView(QWidget):
 
     def _bubble(self, m: dict[str, Any]) -> QWidget:
         is_bill = m["id"] in self._bill_ids
-        is_pay = m["id"] in self._pay_msg_ids
+        # compact: every confirmation is a payment (any could be the one)
+        is_pay = m["id"] in self._pay_msg_ids or (self._compact and bool(m.get("payments")))
         wrap = QWidget()
         wrap.setStyleSheet("background:transparent;")
         row = QHBoxLayout(wrap)
@@ -795,25 +841,30 @@ class ContextView(QWidget):
         text = (m.get("body") or "").strip()
         if m.get("deleted"):
             text = "This message was deleted"
-        if text:
-            lab = S.label("", wrap=True)
-            lab.setTextFormat(Qt.RichText)
-            lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            lab.setText(marked_html(text, hits=search_pattern(self._query) if self._query else None,
-                                    bold=self._bold_values(m) if is_pay else []))
-            lab.setStyleSheet(f"color:{S.TEXT}; font:12.5px {S.FONT}; background:transparent; border:none;")
-            # Canvas: bubbles up to 78% of the conversation; wrap only past that.
-            font = QFont("Segoe UI")
-            font.setPixelSize(13)
-            fm = QFontMetrics(font)
-            longest = max((fm.horizontalAdvance(line) for line in text.splitlines()), default=0)
-            lab.setMinimumWidth(min(longest + 6, 440))
-            lab.setMaximumWidth(520)
-            bl.addWidget(lab)
+        parts = None if m.get("deleted") or not is_pay else confirmation_parts(m)
+        if parts:
+            # Several confirmations in one message: each one on its own.
+            for head, part in parts:
+                if head:
+                    bl.addWidget(S.chip(head, "pay"), 0, Qt.AlignLeft)
+                if part.strip():
+                    bl.addWidget(self._text_label(part.strip(), m, is_pay))
+        elif text:
+            bl.addWidget(self._text_label(text, m, is_pay))
         for f in (m.get("files") or [])[:4]:
             bl.addWidget(self._file_in_bubble(f))
         if not m.get("files") and m.get("file_names"):
             bl.addWidget(S.label(" · ".join(m["file_names"][:3]) + " (not in the phone export)", size=11, color=S.MUTED, wrap=True))
+        if is_pay and self._compact:
+            refs = [p["ref"] for p in m.get("payments") or [] if p.get("ref")]
+            if refs:
+                b.setCursor(Qt.PointingHandCursor)
+                b.setToolTip("Click: highlight this payment in the list")
+                b.setProperty("refs", refs)
+                b.installEventFilter(self)
+                for lab in b.findChildren(QLabel):
+                    lab.setProperty("refs", refs)
+                    lab.installEventFilter(self)
         if is_pay:
             row.addStretch()
             row.addWidget(b, 0)
@@ -825,6 +876,23 @@ class ContextView(QWidget):
                 eff.setOpacity(0.7)
                 b.setGraphicsEffect(eff)
         return wrap
+
+    def _text_label(self, text: str, m: dict[str, Any], is_pay: bool) -> QLabel:
+        lab = S.label("", wrap=True)
+        lab.setTextFormat(Qt.RichText)
+        lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lab.setText(marked_html(text, hits=search_pattern(self._query) if self._query else None,
+                                bold=self._bold_values(m) if is_pay else []))
+        lab.setStyleSheet(f"color:{S.TEXT}; font:12.5px {S.FONT}; background:transparent; border:none;")
+        # Canvas: bubbles up to 78% of the conversation; wrap only past that.
+        font = QFont("Segoe UI")
+        font.setPixelSize(13)
+        fm = QFontMetrics(font)
+        longest = max((fm.horizontalAdvance(line) for line in text.splitlines()), default=0)
+        cap, most = (300, 380) if self._compact else (440, 520)  # the pane beside a dialog is narrow
+        lab.setMinimumWidth(min(longest + 6, cap))
+        lab.setMaximumWidth(most)
+        return lab
 
     def _quote(self, q: dict[str, Any]) -> QWidget:
         """The quoted message: its words and, for a reply to a file, the file."""
@@ -871,6 +939,16 @@ class ContextView(QWidget):
             ql.addWidget(S.label(f"{kind or 'File'}: {', '.join(names[:3])} (not in the phone export)",
                                  size=11, color=S.MUTED, wrap=True))
         return box
+
+    def show_payment(self, payment: dict[str, Any], analysis: dict[str, Any] | None) -> None:
+        """Compact pane: scroll to this payment's confirmation and flash it
+        (the day is loaded first when it is not the one shown)."""
+        mid = next(iter(payment.get("message_ids") or []), "")
+        if mid and mid in getattr(self, "_bubbles", {}):
+            self._flash(mid)
+            return
+        self._pending_flash = mid
+        self.open_for(row=None, payment=payment, analysis=analysis or {})
 
     def _go_to(self, mid: str) -> None:
         """Scroll to message ``mid`` (the one a reply quotes) and flash it."""
@@ -930,7 +1008,7 @@ class ContextView(QWidget):
 
     def _show_file(self, f: dict[str, Any]) -> None:
         """A file clicked in the conversation: shown in the Files panel (pictures open big)."""
-        if str(f.get("content_type") or "").startswith("image/"):
+        if self._compact or str(f.get("content_type") or "").startswith("image/"):
             open_proof_file(self, f["sha256"], f.get("name") or "")
             return
         if not any(x["sha256"] == f["sha256"] for x in self._files):
@@ -952,6 +1030,10 @@ class ContextView(QWidget):
     # ── search in the conversation
 
     def eventFilter(self, obj, e) -> bool:  # noqa: N802
+        if self._compact and e.type() == QEvent.MouseButtonPress and e.button() == Qt.LeftButton:
+            refs = obj.property("refs") if hasattr(obj, "property") else None
+            if refs:
+                self.payment_clicked.emit(list(refs))  # not consumed: text stays selectable
         if obj is getattr(self, "conv_search", None) and e.type() == e.Type.KeyPress \
                 and e.key() in (Qt.Key_Return, Qt.Key_Enter):
             if self._search_timer.isActive():  # typed and pressed Enter at once

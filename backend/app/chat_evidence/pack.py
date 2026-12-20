@@ -275,7 +275,7 @@ def build_html(inp: PackInput) -> tuple[str, dict[str, bytes]]:
         parts.append("<p class='muted'>Every chat payment is linked.</p>")
 
     marked = [r for r in a.get("rows") or [] if r.get("status") == "outside"]
-    others = [p for p in a.get("payments") or [] if p.get("status") in ("internal", "not_ours")]
+    others = [p for p in a.get("payments") or [] if p.get("status") == "not_ours"]
     if marked or others:
         parts.append("<h2>Marked by the desk</h2><table><tr><th>What</th><th>Item</th><th>Note</th>"
                      "<th class='num'>TZS</th></tr>")
@@ -283,8 +283,7 @@ def build_html(inp: PackInput) -> tuple[str, dict[str, bytes]]:
             parts.append(f"<tr><td>Paid outside group</td><td>{_e(r.get('description'))}</td>"
                          f"<td>{_e(r.get('note'))}</td><td class='num'>{money(r.get('amount'))}</td></tr>")
         for p in others:
-            what = "Internal transfer" if p.get("status") == "internal" else "Not ours"
-            parts.append(f"<tr><td>{what}</td><td>{_e(p['ref'])} to {_e(p.get('payee') or '-')}</td>"
+            parts.append(f"<tr><td>Not ours</td><td>{_e(p['ref'])} to {_e(p.get('payee') or '-')}</td>"
                          f"<td>{_e(p.get('note'))}</td><td class='num'>{money(p.get('amount'))}</td></tr>")
         parts.append("</table>")
 

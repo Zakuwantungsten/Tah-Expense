@@ -10,6 +10,8 @@ Highlight lines, then right-click (or Ctrl+L) to link, unlink or mark them.
 
 from __future__ import annotations
 
+import html
+
 from datetime import date, datetime
 from typing import Any
 
@@ -44,7 +46,9 @@ from tahmeed.ui.accountant.proof.actions import (
     mark_outside,
     open_link_dialog,
     quick_link,
-    unlink_with_reason,
+    plan_text,
+    run_unlink_plan,
+    unlink_plan,
 )
 from tahmeed.ui.accountant.proof.events import proof_events
 from tahmeed.ui.widgets.excel_column_filter import (
@@ -252,13 +256,14 @@ class TotalsFooter(QWidget):
         self._t = table
         self._label = ""
         self._cells: dict[int, str] = {}
+        self.selected = False  # totals of the highlighted rows (Excel's status bar)
         self.setFixedHeight(self.HEIGHT)
         self.setObjectName("totalsFooter")
         table.horizontalHeader().sectionResized.connect(lambda *_: self.update())
         table.horizontalScrollBar().valueChanged.connect(lambda *_: self.update())
 
-    def set_totals(self, label: str, cells: dict[int, str]) -> None:
-        self._label, self._cells = label, dict(cells)
+    def set_totals(self, label: str, cells: dict[int, str], *, selected: bool = False) -> None:
+        self._label, self._cells, self.selected = label, dict(cells), selected
         self.setToolTip(label)
         self.update()
 
@@ -271,7 +276,7 @@ class TotalsFooter(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#F1F5F9"))
+        p.fillRect(self.rect(), QColor("#E0EDFA" if self.selected else "#F1F5F9"))
         p.setPen(QPen(QColor(S.BORDER), 1))
         p.drawLine(0, 0, self.width(), 0)
         hdr = self._t.horizontalHeader()
@@ -282,7 +287,7 @@ class TotalsFooter(QWidget):
         fm = p.fontMetrics()
         first_money = min(self._cells) if self._cells else self._t.columnCount()
         label_w = sum(hdr.sectionSize(c) for c in range(first_money)) - 12
-        p.setPen(QColor(S.TEXT))
+        p.setPen(QColor("#0B4F86" if self.selected else S.TEXT))
         p.drawText(x0 + 10 - hdr.offset(), 0, max(label_w, 60), self.HEIGHT, Qt.AlignLeft | Qt.AlignVCenter,
                    fm.elidedText(self._label, Qt.ElideRight, max(label_w, 60)))
         for col, text in self._cells.items():
@@ -346,7 +351,7 @@ class PercentTable(QTableWidget):
     """
 
     CAP = 280       # the most a non-flex column takes for its content
-    PAD = 18        # cell padding
+    PAD = 28        # cell padding (8 + 8 in the style) + the view's text margins, with room
     HEADER_PAD = 30  # header padding + the filter arrow
     CHIP_PAD = 26   # the pill drawn around chip text
     SAMPLE = 1500   # rows measured (enough for a day or a week)
@@ -680,6 +685,8 @@ class Drawer(QFrame):
     open_context = Signal()
     change_requested = Signal()
     unlink_requested = Signal()
+    sheet_requested = Signal()  # check the payment(s) against the list they paid
+    sheets_requested = Signal()  # the paid lists kept with the payment(s)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -763,7 +770,17 @@ class Drawer(QFrame):
         warnings: list[str],
         message_ids: list[str],
         can_open: bool,
+        entries: list[dict[str, Any]] | None = None,
+        entries_paid: float | None = None,
+        entries_pay_count: int = 1,
+        show_payments: int = 3,
+        picked: set[str] | None = None,
     ) -> None:
+        """``entries``: the register (or report) rows a payment is linked to,
+        shown under it with their total against ``entries_paid``.
+        ``show_payments``: how many payment bubbles before "+ n more";
+        ``picked``: the highlighted ones, marked when the others of their
+        group are shown with them."""
         self._token += 1
         token = self._token
         self._clear()
@@ -782,11 +799,39 @@ class Drawer(QFrame):
                 f"Bill · {b.get('requester') or ''} · {b.get('time') or ''}",
                 (b.get("text") or "").strip(), bg=S.HEAD_BG, border=S.BORDER, head_color=S.MUTED,
             ))
-        for p in payments[:3]:
-            self._body.addWidget(self._box(self.pay_head(p), self.pay_body(p), bg="#EEF7F1",
+        mark = picked is not None and len(payments) > 1 and len(picked) < len(payments)
+        for p in payments[:show_payments]:
+            head = self.pay_head(p) + (" · highlighted" if mark and p.get("ref") in picked else "")
+            self._body.addWidget(self._box(head, self.pay_body(p), bg="#EEF7F1",
                                            border="#CFE9D8", head_color="#14632F", rich=True))
-        if len(payments) > 3:
-            self._body.addWidget(S.label(f"+ {len(payments) - 3} more payments", size=11, color=S.MUTED))
+        if len(payments) > show_payments:
+            self._body.addWidget(S.label(f"+ {len(payments) - show_payments} more payments", size=11, color=S.MUTED))
+        if entries:
+            self._body.addWidget(self.entries_box(entries, paid=entries_paid, n_pays=entries_pay_count))
+        for p in payments[:3]:
+            sh = p.get("sheet")
+            if sh:
+                self._body.addWidget(self._box(
+                    f"Paid sheet · {sh.get('name') or ''}",
+                    f"{sh.get('title') or ''} · {sh.get('lines')} lines · TZS {S.money(sh.get('amount'))}"
+                    f" → {p.get('ref')}",
+                    bg="#EEF4FB", border="#C9DDF2", head_color="#0B4F86"))
+        if payments:
+            many = len(payments) > 1
+            sheet_btn = S.ghost_button("Check against paid list…", size=11, pad="4px 10px")
+            sheet_btn.setToolTip(f"Paste or upload the trucks {'these payments' if many else 'this payment'} paid"
+                                 " (e.g. PKG AND CNL): pick what it paid for, see each truck's entry, then link")
+            sheet_btn.clicked.connect(self.sheet_requested)
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            row.addWidget(sheet_btn)
+            if any(p.get("sheet") for p in payments):
+                kept = S.ghost_button("Kept lists…", size=11, pad="4px 10px")
+                kept.setToolTip("The paid lists kept with this payment: see or remove them")
+                kept.clicked.connect(self.sheets_requested)
+                row.addWidget(kept)
+            row.addStretch(1)
+            self._body.addLayout(row)
         for w in warnings[:4]:
             warn = S.label(w, color="#8A4B08", wrap=True)
             warn.setStyleSheet(
@@ -819,6 +864,69 @@ class Drawer(QFrame):
             of = f" of {p['selcom_seq_of']}" if p.get("selcom_seq_of") else ""
             parts.append(f"Txn {p['selcom_seq']}{of}")
         return " · ".join(parts)
+
+    @staticmethod
+    def entries_box(rows: list[dict[str, Any]], *, paid: float | None, n_pays: int = 1) -> QFrame:
+        """The linked entries, every one (S/N, date, truck, description, TZS),
+        then their total against what was paid and the difference."""
+        rows = sorted(rows, key=lambda r: (r.get("sheet") or r.get("day") or "", r.get("serial") or 0))
+        report = any(":" in str(r.get("id") or "") and not str(r.get("id")).startswith("unsaved:") for r in rows)
+        source = "Report Excel" if report else "Register"
+        f = QFrame()
+        f.setObjectName("entriesBox")
+        f.setStyleSheet(f"QFrame#entriesBox {{ background:#EEF4FB; border:1px solid #C9DDF2; border-radius:8px; }}")
+        lay = QVBoxLayout(f)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(4)
+        n = len(rows)
+        lay.addWidget(S.label(f"Linked {'entry' if n == 1 else f'entries ({n})'} · {source}",
+                              size=11, color="#0B4F86", wrap=True))
+        e = html.escape
+        for i, r in enumerate(rows):
+            line = QHBoxLayout()
+            line.setSpacing(8)
+            day = r.get("day") or ""
+            sheet = r.get("sheet") or day
+            when = _short_day(day)
+            if day and sheet and day != sheet:
+                when += f" · on the {_short_day(sheet)} sheet"
+            if str(r.get("id") or "").startswith("unsaved:"):
+                when += " · not saved"
+            serial = f"S/N {r['serial']} · " if r.get("serial") not in (None, "") else ""
+            truck = f"<b>{e(r['truck'])}</b> · " if r.get("truck") else ""
+            text = S.label("", wrap=True)
+            text.setTextFormat(Qt.RichText)
+            text.setText(f"{truck}{e(r.get('description') or '—')}"
+                         f"<br><span style='color:{S.TEXT_3}; font-size:11px'>{e(serial + when)}</span>")
+            text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            line.addWidget(text, 1)
+            amt = S.label(S.money(r.get("amount")), weight=600)
+            amt.setAlignment(Qt.AlignRight | Qt.AlignTop)
+            line.addWidget(amt, 0, Qt.AlignTop)
+            if i:
+                sep = QFrame()
+                sep.setFixedHeight(1)
+                sep.setStyleSheet("background:#C9DDF2; border:none;")
+                lay.addWidget(sep)
+            lay.addLayout(line)
+        total = round(sum(float(r.get("amount") or 0) for r in rows), 2)
+        if paid is not None:
+            diff = round(float(paid) - total, 2)
+            pays = "payment" if n_pays == 1 else f"payments ({n_pays})"
+            if abs(diff) < 0.5:
+                verdict, color = "✓ equal", "#14632F"
+            else:
+                verdict, color = f"⚠ {'short' if diff > 0 else 'over'} by {S.money(abs(diff))}", "#8A4B08"
+            sep = QFrame()
+            sep.setFixedHeight(1)
+            sep.setStyleSheet("background:#9FC3E6; border:none;")
+            lay.addWidget(sep)
+            foot = S.label("", size=12, wrap=True)
+            foot.setTextFormat(Qt.RichText)
+            foot.setText(f"Entries <b>{S.money(total)}</b> · {pays} <b>{S.money(paid)}</b>"
+                         f"<br><span style='color:{color}; font-weight:600'>{verdict}</span>")
+            lay.addWidget(foot)
+        return f
 
     @staticmethod
     def _box(head: str, body: str, *, bg: str, border: str, head_color: str, rich: bool = False) -> QFrame:
@@ -894,6 +1002,7 @@ class ProofMain(QWidget):
     search_picked = Signal(str, object)  # kind, hit (Phase 6 search)
     high_checks_changed = Signal(int)
     range_changed = Signal(object, object)
+    loaded = Signal(bool)  # a load finished (ok?) — the action toast waits for it
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -910,7 +1019,9 @@ class ProofMain(QWidget):
         self._analysis: dict[str, Any] | None = None
         self._selected_row: dict[str, Any] | None = None
         self._selected_pay: dict[str, Any] | None = None
+        self._selected_pays: list[dict[str, Any]] = []  # all highlighted (combination)
         self._load_token = 0
+        self.loading = False
         self.range_chosen = False
         self._search_text = ""  # the search box filters every table
         # The day "Clear & start again" goes back to (the dashboard sets the register's day).
@@ -953,14 +1064,8 @@ class ProofMain(QWidget):
                                   " · at most 4 days")
         self.range_btn.clicked.connect(self._pick_range)
         head.addWidget(self.range_btn)
-        head.addSpacing(12)
-        from tahmeed.ui.accountant.proof.search_box import SearchBox
-
-        self.search = SearchBox(self)
-        self.search.picked.connect(self.search_picked)
-        self.search.filter_changed.connect(self.set_search)
-        head.addWidget(self.search, 1)
-        head.addSpacing(4)
+        # Left empty on purpose (the search moved to the tabs row); buttons stay their size.
+        head.addStretch(1)
         pad = "0 12px"
         self.upload_btn = S.with_icon(S.primary_button("Upload exports", pad=pad), "mdi.cloud-upload-outline", "#FFFFFF")
         self.upload_btn.setToolTip("Upload the WhatsApp export(s) and, if you have it, the MATUMIZI report Excel")
@@ -1024,9 +1129,14 @@ class ProofMain(QWidget):
         self.clear_filters_btn = S.ghost_button("Clear filters", size=11, pad="3px 8px")
         self.clear_filters_btn.clicked.connect(lambda: self.clear_filters(self.tabs.current))
         tl.addWidget(self.clear_filters_btn)
-        self.hint = S.label("▾ on a column filters · highlight, then right-click for actions",
-                            size=11, color=S.MUTED)
-        tl.addWidget(self.hint)
+        # The search sits where the "▾ on a column filters…" hint was; that hint is in its tooltip.
+        from tahmeed.ui.accountant.proof.search_box import SearchBox
+
+        self.search = SearchBox(self)
+        self.search.picked.connect(self.search_picked)
+        self.search.filter_changed.connect(self.set_search)
+        self.search.setFixedWidth(280)  # wide enough for the whole placeholder
+        tl.addWidget(self.search)
         cl.addWidget(top)
         self.views = QStackedWidget()
         cl.addWidget(self.views, 1)
@@ -1069,6 +1179,8 @@ class ProofMain(QWidget):
         self.drawer.open_context.connect(self._open_context)
         self.drawer.change_requested.connect(self._change_link)
         self.drawer.unlink_requested.connect(self._unlink)
+        self.drawer.sheet_requested.connect(self._paid_sheet)
+        self.drawer.sheets_requested.connect(self._kept_sheets)
         work.addWidget(self.drawer, 0)
         root.addLayout(work, 1)
 
@@ -1144,6 +1256,13 @@ class ProofMain(QWidget):
         self.sheet_edit.setDate(QDate(day.year, day.month, day.day))
         self.sheet_edit.blockSignals(False)
 
+    def _draft_rows(self) -> list[dict[str, Any]]:
+        """This PC's unsaved register rows in the analysis (in the Link dialog
+        too: a link on them follows them once the register is saved)."""
+        if self._report_id:
+            return []
+        return [r for r in (self._analysis or {}).get("rows") or [] if str(r.get("id") or "").startswith("unsaved:")]
+
     def _link_sheet(self) -> date | None:
         """Reconciled day for the link dialog: none when a report decides it."""
         return None if self._report_id else self._sheet
@@ -1191,6 +1310,7 @@ class ProofMain(QWidget):
     def refresh(self, *, fresh: bool = False) -> None:
         from tahmeed.ui.async_utils import schedule_coro
 
+        self.loading = True  # set now: an action's "done" may come before the load starts
         schedule_coro(self._load(fresh=fresh))
 
     async def _load(self, *, fresh: bool = False) -> None:
@@ -1222,6 +1342,8 @@ class ProofMain(QWidget):
             if token == self._load_token:
                 self.rematch_btn.setEnabled(True)
                 self._set_sources_text(f"Could not load proof: {exc}", color="#9B1C1C")
+                self.loading = False
+                self.loaded.emit(False)
             return
         if token != self._load_token:
             return
@@ -1230,6 +1352,8 @@ class ProofMain(QWidget):
         self._sync_sheet_picker()
         self.apply(analysis, details)
         self._watch_scan(details, token)
+        self.loading = False
+        self.loaded.emit(True)
 
     @staticmethod
     async def _unsaved_rows(sheet: date) -> list[dict[str, Any]]:
@@ -1531,14 +1655,22 @@ class ProofMain(QWidget):
         footer = self._footers.get(key) if hasattr(self, "_footers") else None
         if footer is None:
             return
-        label, sums = footer_totals(key, self.shown_lines(key), len(self._lines.get(key) or []),
-                                    getattr(self, "_pays_by_ref", {}) or {})
+        shown = self.shown_lines(key)
+        pays_by_ref = getattr(self, "_pays_by_ref", {}) or {}
+        sel = self._selected_lines(key) if key in getattr(self, "_tables", {}) else []
+        if len(sel) >= 2:
+            # Like Excel's status bar: count and sums of the highlighted rows.
+            label, sums = footer_totals(key, sel, len(sel), pays_by_ref)
+            noun = "payment" if TAB_KIND[key] == "pay" else "line"
+            label = f"SELECTED · {len(sel):,} of {len(shown):,} {noun}s" + label.split(f"{noun}s", 1)[1]
+        else:
+            label, sums = footer_totals(key, shown, len(self._lines.get(key) or []), pays_by_ref)
         headers = TABLE_SPECS[key][0]
         sign = "+" if key == "money" else ""
         cells = {headers.index(h): sign + S.money(v) for h, v in sums.items() if h in headers}
-        if key == "money" and self._lines.get(key):
+        if key == "money" and self._lines.get(key) and len(sel) < 2:
             label += " · add-backs (netted off in the sheet total)"
-        footer.set_totals(label, cells)
+        footer.set_totals(label, cells, selected=len(sel) >= 2)
 
     def clear_filters(self, key: str) -> None:
         """Clear the column filters of ``key`` and the search text (all tabs)."""
@@ -1557,7 +1689,6 @@ class ProofMain(QWidget):
         on = bool(self._tables[key].horizontalHeader().active_filters()) or bool(self._search_text)
         self.filter_note.setVisible(on)
         self.clear_filters_btn.setVisible(on)
-        self.hint.setVisible(not on)
         if on:
             shown = self.shown_lines(key)
             total = sum(float(x.get(AMOUNT_KEY) or 0) for x in shown)
@@ -1627,6 +1758,7 @@ class ProofMain(QWidget):
         self._fill_balance((a.get("totals") or {}))
         self._selected_row = None
         self._selected_pay = None
+        self._selected_pays = []
 
     @staticmethod
     def _begin(t: QTableWidget, n: int) -> None:
@@ -1791,10 +1923,12 @@ class ProofMain(QWidget):
         return [lines[i] for i in idx if 0 <= i < len(lines) and not t.isRowHidden(i)]
 
     def _on_selection(self, key: str) -> None:
+        self._update_footer(key)
         if key != self.tabs.current:
             return
         sel = self._selected_lines(key)
         self._selected_row = self._selected_pay = None
+        self._selected_pays = []
         if TAB_KIND[key] == "money" or (sel and is_add_back(sel[-1])):
             self.drawer.show_empty()
             return
@@ -1804,7 +1938,10 @@ class ProofMain(QWidget):
                 self._show_row(self._selected_row)
         else:
             self._selected_pay = sel[-1] if sel else None
-            if self._selected_pay:
+            self._selected_pays = list(sel)
+            if len(sel) > 1:
+                self._show_pays(sel)
+            elif self._selected_pay:
                 self._show_pay(self._selected_pay)
         if not self._selected_row and not self._selected_pay:
             self.drawer.show_empty()
@@ -1858,23 +1995,87 @@ class ProofMain(QWidget):
         link = self._links_by_id.get((p.get("link_ids") or [""])[0])
         why = list(p.get("why") or []) or (link.get("why") if link else []) or []
         explain = self._explain(why, link, "linked") if st == "linked" else (
-            "Internal transfer to a company wallet." if st == "internal"
-            else "Marked not ours — left out of every total." if st == "not_ours"
+            "Marked not ours — left out of every total." if st == "not_ours"
             else "No register row matches this payment.")
         if p.get("note"):
             explain += f" Note: {p['note']}"
         mids = (p.get("message_ids") or [])[:1] + ([bill["id"]] if bill else [])
+        # The entries it is linked to, against everything their link(s) paid.
+        entries, paid, n_pays = None, None, 1
+        shown = [p]
+        if st == "linked" and row_ids:
+            entries = [self._rows_by_id[i] for i in sorted(row_ids) if i in self._rows_by_id]
+            refs = {r for lid in p.get("link_ids") or [] for r in (self._links_by_id.get(lid) or {}).get("payment_refs", [])}
+            refs.add(p["ref"])
+            paid = round(sum(float((self._pays_by_ref.get(r) or {}).get("amount") or 0) for r in refs), 2)
+            n_pays = len(refs)
+            # The other confirmations of its group, shown with it.
+            shown += sorted((self._pays_by_ref[r] for r in refs if r != p["ref"] and r in self._pays_by_ref),
+                            key=lambda x: (x.get("day") or "", x.get("time") or "", x["ref"]))
         self.drawer.show_item(
             title=f"{p['ref']} · {p.get('payee') or ''}", status=(p.get("link_label") or "", tone),
-            explain=explain, bills=[bill] if bill else [], payments=[p], warnings=warnings,
-            message_ids=mids, can_open=True,
+            explain=explain, bills=[bill] if bill else [], payments=shown, warnings=warnings,
+            message_ids=mids, can_open=True, entries=entries, entries_paid=paid, entries_pay_count=n_pays,
+            show_payments=8, picked={p["ref"]},
         )
-        if p.get("override") in ("internal", "not_ours"):
+        if p.get("override") == "not_ours":
             self.drawer.set_actions(change="Change link", unlink="Clear status")
         elif st == "linked":
             self.drawer.set_actions(change="Change link", unlink="Unlink")
         else:
             self.drawer.set_actions(change="Link…")
+
+    def _show_pays(self, pays: list[dict[str, Any]]) -> None:
+        """Several highlighted payments: shown together, as one combination
+        (their bubbles, their total, the entries their groups hold)."""
+        pays = sorted(pays, key=lambda x: (x.get("day") or "", x.get("time") or "", x["ref"]))
+        n = len(pays)
+        total = round(sum(float(x.get("amount") or 0) for x in pays), 2)
+        linked = [x for x in pays if x.get("status") == "linked"]
+        lids = list(dict.fromkeys(lid for x in linked for lid in x.get("link_ids") or []))
+        row_ids = {rid for lid in lids for rid in (self._links_by_id.get(lid) or {}).get("row_ids", [])}
+        refs = {r for lid in lids for r in (self._links_by_id.get(lid) or {}).get("payment_refs", [])}
+        mine = {x["ref"] for x in pays}
+        if not linked:
+            state, tone = "none linked yet", S.PAY_TONE.get("not_linked", "amber")
+            chip = "Not linked"
+        elif len(linked) == n and len(lids) == 1 and mine <= refs:
+            state, tone = "linked together as one group", "blue"
+            chip = "Linked together"
+        elif len(linked) == n:
+            state, tone = f"linked, in {len(lids)} groups", "blue"
+            chip = f"{len(lids)} groups"
+        else:
+            state, tone = f"{len(linked)} linked, {n - len(linked)} not", "amber"
+            chip = "Partly linked"
+        times = sorted({x.get("time") for x in pays if x.get("time")})
+        when = f" · {times[0]}" + (f"–{times[-1]}" if len(times) > 1 else "") if times else ""
+        explain = (f"Together <b style='color:{S.TEXT}'>TZS {S.money(total)}</b> · {n} confirmations{when}"
+                   f" · {state}.")
+        outside = sorted(refs - mine)
+        if outside:
+            explain += f" Their group{'s' if len(lids) > 1 else ''} also hold{'' if len(lids) > 1 else 's'} " \
+                       + ", ".join(short_ref(r) for r in outside[:4]) + "."
+        entries, paid = None, None
+        if row_ids:
+            entries = [self._rows_by_id[i] for i in sorted(row_ids) if i in self._rows_by_id]
+            paid = round(sum(float((self._pays_by_ref.get(r) or {}).get("amount") or 0) for r in refs | mine), 2)
+        bills = [b for b in (self._bills_by_id.get(x.get("bill_id") or "") for x in pays) if b]
+        bills = list({b["id"]: b for b in bills}.values())
+        warnings = [c.get("detail") or c.get("label") or "" for c in self.checks_for(row_ids, mine | refs)]
+        mids = [m for x in pays for m in (x.get("message_ids") or [])[:1]] + [b["id"] for b in bills]
+        self.drawer.show_item(
+            title=f"{n} payments together · TZS {S.money(total)}", status=(chip, tone), explain=explain,
+            bills=bills, payments=pays, warnings=warnings, message_ids=list(dict.fromkeys(mids)),
+            can_open=False, entries=entries, entries_paid=paid, entries_pay_count=len(refs | mine),
+            show_payments=8,
+        )
+        if all(x.get("override") == "not_ours" for x in pays):
+            self.drawer.set_actions()
+        elif len(linked) < n:
+            self.drawer.set_actions(change=f"Link {n}…")
+        else:
+            self.drawer.set_actions(change=f"Link {n}…", unlink=f"Unlink {n}")
 
     # ── right-click menu
 
@@ -1931,18 +2132,17 @@ class ProofMain(QWidget):
 
     def _row_menu(self, menu: QMenu, rows: list[dict[str, Any]]) -> None:
         row_ids = [i for r in rows for i in r["ids"]]
-        if any(is_unsaved(r) for r in rows):
-            menu.addAction("Not saved yet — save the register to link or mark by hand").setEnabled(False)
-            if len(rows) == 1:
-                menu.addSeparator()
-                menu.addAction("Open full context", self._open_context)
-            return
         if all(r.get("status") == "outside" for r in rows):
             menu.addAction("Clear paid outside", lambda: self._run(mark_outside(self, row_ids, clear=True)))
         elif any(r.get("payment_refs") for r in rows):
             if len(rows) == 1:
                 menu.addAction("Change link…", self._change_link)
-                menu.addAction("Unlink…", self._unlink)
+            linked = [i for r in rows if r.get("payment_refs") for i in r["ids"]]
+            self._unlink_actions(menu, row_ids=linked)
+            if len(rows) > 1:
+                n = len(rows)
+                menu.addAction(f"Link these {n} entries to payments…", lambda: self._pick_payments(rows))
+            self._go_to_payments_actions(menu, rows)
         else:
             want = sum(float(r.get("amount") or 0) for r in rows)
             n = len(rows)
@@ -1960,18 +2160,22 @@ class ProofMain(QWidget):
                               lambda p=p: self._quick_link(row_ids, want, [p]))
             if sub.isEmpty():
                 sub.addAction("No unlinked chat payments").setEnabled(False)
-            menu.addAction("Mark paid outside group…", lambda: self._run(mark_outside(self, row_ids)))
+            sub.addSeparator()
+            sub.addAction("Choose payments…", lambda: self._pick_payments(rows))
+            if not any(is_unsaved(r) for r in rows):  # a mark needs the saved row
+                menu.addAction("Mark paid outside group…", lambda: self._run(mark_outside(self, row_ids)))
         if len(rows) == 1:
             menu.addSeparator()
             menu.addAction("Open full context", self._open_context)
 
     def _pay_menu(self, menu: QMenu, pays: list[dict[str, Any]]) -> None:
-        p = pays[-1]
-        if all(x.get("override") in ("internal", "not_ours") for x in pays):
+        if all(x.get("override") == "not_ours" for x in pays):
             menu.addAction("Clear status", lambda: self._run(clear_payment_status(self, [x["ref"] for x in pays])))
-        elif len(pays) == 1 and p.get("status") == "linked":
-            menu.addAction("Change link…", self._change_link)
-            menu.addAction("Unlink…", self._unlink)
+        elif all(x.get("status") == "linked" for x in pays):
+            if len(pays) == 1:
+                menu.addAction("Change link…", self._change_link)
+            self._unlink_actions(menu, refs=[x["ref"] for x in pays])
+            self._go_to_entries_actions(menu, pays)
         else:
             paid = sum(float(x.get("amount") or 0) for x in pays)
             n = len(pays)
@@ -1993,10 +2197,109 @@ class ProofMain(QWidget):
             ids = [i for r in lines for i in r["ids"]]
             menu.addAction("Choose entries…\tCtrl+L", lambda: self._link_payments(pays, ids))
         menu.addSeparator()
+        if not any(x.get("override") == "not_ours" for x in pays):
+            n = len(pays)
+            menu.addAction("Check against paid list…" if n == 1 else
+                           f"Check {n} payments ({S.money(sum(float(x.get('amount') or 0) for x in pays))})"
+                           " against paid list…",
+                           lambda ps=list(pays): self.check_paid_list(ps))
         if len(pays) == 1:
             menu.addAction("Open full context", self._open_context)
         menu.addAction("Copy transaction ID" if len(pays) == 1 else "Copy transaction IDs",
                        lambda: QApplication.clipboard().setText("\n".join(x["ref"] for x in pays)))
+
+    def check_paid_list(self, pay: dict[str, Any] | list[dict[str, Any]]) -> None:
+        """Paste / upload the list one or more confirmations paid (several:
+        checked as one payment, linked as one group); check and link it."""
+        from tahmeed.ui.accountant.proof.check_list_dialog import CheckListDialog
+
+        pays = [pay] if isinstance(pay, dict) else list(pay)
+        if not pays:
+            return
+        CheckListDialog(pays, payments=(self._analysis or {}).get("payments") or [],
+                        report_id=getattr(self, "_report_id", None), sheet=self._link_sheet(),
+                        parent=self).exec()
+
+    # ── jump from a payment to the entries it is linked to
+
+    def linked_entry_ids(self, pays: list[dict[str, Any]]) -> list[str]:
+        """Register (or report) row ids the payments are linked to."""
+        out: list[str] = []
+        for p in pays:
+            for lid in p.get("link_ids") or []:
+                for rid in (self._links_by_id.get(lid) or {}).get("row_ids", []):
+                    if rid not in out:
+                        out.append(rid)
+        return out
+
+    def _go_to_entries_actions(self, menu: QMenu, pays: list[dict[str, Any]]) -> None:
+        """Go to linked entry (one), or a list of them to pick from (several)."""
+        ids = [i for i in self.linked_entry_ids(pays) if i in self._rows_by_id]
+        if not ids:
+            return
+        menu.addSeparator()
+        if len(ids) == 1:
+            menu.addAction("Go to linked entry", lambda: self.go_to_entries(ids))
+            return
+        rows = sorted((self._rows_by_id[i] for i in ids),
+                      key=lambda r: (r.get("sheet") or r.get("day") or "", r.get("serial") or 0))
+        sub = menu.addMenu(f"Go to linked entries ({len(ids)})")
+        sub.addAction(f"Highlight all {len(ids)} in All entries", lambda: self.go_to_entries(ids))
+        sub.addSeparator()
+        for r in rows:
+            label = (f"{sn(r, 0)} · {r.get('truck') or '—'} · {(r.get('description') or '')[:34]}"
+                     f" · {S.money(r.get('amount'))}")
+            sub.addAction(label, lambda rid=r["id"]: self.go_to_entries([rid]))
+
+    def _go_to_payments_actions(self, menu: QMenu, rows: list[dict[str, Any]]) -> None:
+        """Go to linked payment (one), or a list of them to pick from (several)."""
+        refs = list(dict.fromkeys(r for ln in rows for r in ln.get("payment_refs") or []
+                                  if r in self._pays_by_ref))
+        if not refs:
+            return
+        menu.addSeparator()
+        if len(refs) == 1:
+            menu.addAction("Go to linked payment", lambda: self.go_to_payments(refs))
+            return
+        sub = menu.addMenu(f"Go to linked payments ({len(refs)})")
+        sub.addAction(f"Highlight all {len(refs)} in All transactions", lambda: self.go_to_payments(refs))
+        sub.addSeparator()
+        for ref in refs:
+            p = self._pays_by_ref[ref]
+            sub.addAction(f"{p.get('time') or ''} · {S.money(p.get('amount'))} · {p.get('payee') or '—'}"
+                          f" · {short_ref(ref)}", lambda r=ref: self.go_to_payments([r]))
+
+    def go_to_payments(self, refs: list[str]) -> None:
+        """All transactions tab, those payments highlighted and scrolled to."""
+        self._go_to("all", lambda ln: ln.get("ref") in set(refs))
+
+    def go_to_entries(self, row_ids: list[str]) -> None:
+        """All entries tab, those rows highlighted and scrolled to (the drawer
+        shows the last one). Filters or a search hiding them are cleared."""
+        want = set(row_ids)
+        self._go_to("entries_all", lambda ln: bool(want & set(ln.get("ids") or [ln.get("id")])))
+
+    def _go_to(self, key: str, hit) -> None:
+        """Open tab ``key`` with the lines ``hit`` accepts highlighted (the drawer
+        shows the last one). Filters or a search hiding them are cleared."""
+        from PySide6.QtCore import QItemSelectionModel
+
+        lines = self._lines.get(key) or []
+        idx = [i for i, ln in enumerate(lines) if hit(ln)]
+        if not idx:
+            return
+        t = self._tables[key]
+        if any(t.isRowHidden(i) for i in idx):
+            self.clear_filters(key)
+            if self._search_text:  # set without the box: clear it here too
+                self.set_search("")
+        self.tabs.set_current(key)  # emits → _on_tab
+        t.clearSelection()
+        sm = t.selectionModel()
+        for i in idx:
+            sm.select(t.model().index(i, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        t.scrollToItem(t.item(idx[0], 0), QTableWidget.PositionAtCenter)
+        t.setFocus()
 
     def highlighted_payments(self) -> list[dict[str, Any]]:
         """Payments highlighted in Unlinked chat / All transactions, not linked yet."""
@@ -2047,7 +2350,8 @@ class ProofMain(QWidget):
         current = {"row_ids": link.get("row_ids"), "payment_refs": link.get("payment_refs")} if link else None
         open_link_dialog(self, pays, preselect=row_ids or (current or {}).get("row_ids"),
                          current=current, on_context=self._context_for_payment,
-                         report_id=getattr(self, "_report_id", None), sheet=self._link_sheet())
+                         report_id=getattr(self, "_report_id", None), sheet=self._link_sheet(),
+                         draft_rows=self._draft_rows())
 
     def _link_selected(self) -> None:
         """Ctrl+L: the highlighted payments (this tab, else Unlinked chat) with
@@ -2055,12 +2359,18 @@ class ProofMain(QWidget):
         key = self.tabs.current
         pays = self._selected_lines(key) if TAB_KIND[key] == "pay" else self._selected_lines("chat")
         rows = self._selected_lines(key) if TAB_KIND[key] == "row" else self._selected_lines("entries")
+        if not pays and rows and TAB_KIND[key] == "row":
+            self._pick_payments(rows)
+            return
         self._link_payments(pays, [i for r in rows for i in r["ids"]])
 
     def _context_for_payment(self, pay: dict[str, Any]) -> None:
         self.context_requested.emit(None, pay)
 
     def _change_link(self) -> None:
+        if not self._selected_row and len(self._selected_pays) > 1:
+            self._link_payments(self._selected_pays)
+            return
         if self._selected_row:
             line = self._selected_row
             pays, link = link_context(self._analysis, row_ids=line["ids"])
@@ -2072,7 +2382,81 @@ class ProofMain(QWidget):
         current = {"row_ids": link.get("row_ids"), "payment_refs": link.get("payment_refs")} if link else None
         open_link_dialog(self, pays, preselect=(current or {}).get("row_ids"), current=current,
                          on_context=self._context_for_payment, report_id=getattr(self, "_report_id", None),
-                         sheet=self._link_sheet())
+                         sheet=self._link_sheet(), draft_rows=self._draft_rows())
+
+    def _drawer_pays(self) -> list[dict[str, Any]]:
+        """The payments the side panel shows: the highlighted ones, or the
+        highlighted entry's."""
+        if self._selected_row:
+            pays, _link = link_context(self._analysis, row_ids=self._selected_row["ids"])
+            return list(pays or [])
+        return list(self._selected_pays or ([self._selected_pay] if self._selected_pay else []))
+
+    def _paid_sheet(self) -> None:
+        """Side panel "Check against paid list…": the payment(s) it shows."""
+        pays = [x for x in self._drawer_pays() if x.get("override") != "not_ours"]
+        if pays:
+            self.check_paid_list(pays)
+
+    def _kept_sheets(self) -> None:
+        """The paid lists kept with the payment(s): see or remove them."""
+        from tahmeed.ui.accountant.proof.paid_sheet_dialog import PaidSheetDialog
+
+        pays = self._drawer_pays()
+        # The other confirmations of the same message usually paid the
+        # other blocks of the same sheet.
+        mids = {m for p in pays for m in p.get("message_ids") or []}
+        seen = {p.get("ref") for p in pays}
+        for q in (self._analysis or {}).get("payments") or []:
+            if q.get("ref") not in seen and mids & set(q.get("message_ids") or []):
+                pays.append(q)
+                seen.add(q.get("ref"))
+        refs = [p["ref"] for p in pays if p.get("ref")]
+        days = sorted({p["day"] for p in pays if p.get("day")})
+        start = date.fromisoformat(days[0]) if days else self._start
+        end = date.fromisoformat(days[-1]) if days else self._end
+        mid = next((m for p in pays for m in (p.get("message_ids") or [])[:1]), None)
+        heading = ("For " + ", ".join(f"{p['ref']} (TZS {S.money(p.get('amount'))})" for p in pays[:4])
+                   + ": each block goes to the confirmation with its phone and amount, each line "
+                   "to the register row with its truck and amount.") if pays else ""
+        PaidSheetDialog(start, end, payment_refs=refs, message_id=mid, heading=heading, parent=self).exec()
+
+    def unlink_choices(self, *, row_ids: list[str] | None = None,
+                       refs: list[str] | None = None) -> list[tuple[str, list[dict[str, Any]]]]:
+        """(menu text, plan) for unlinking these entries or payments: just
+        them out of their group (the rest stays linked), or the whole group."""
+        part = unlink_plan(self._analysis, row_ids=row_ids, refs=refs)
+        if not part:
+            return []
+        whole = unlink_plan(self._analysis, row_ids=row_ids, refs=refs, whole=True)
+        if all(not s["keep_ids"] for s in part):  # nothing would stay: one plain unlink
+            return [("Unlink…", whole)]
+        what = (f"entr{'y' if len(row_ids or []) == 1 else 'ies'}" if row_ids
+                else f"payment{'' if len(refs or []) == 1 else 's'}")
+        this = "this " + what if len(row_ids or refs or []) == 1 else f"these {len(row_ids or refs or [])} {what}"
+        g = len(whole)
+        return [(f"Take {this} out of the group…  ({plan_text(part)})", part),
+                (f"Unlink the whole group{'' if g == 1 else 's'}…  ({plan_text(whole)})", whole)]
+
+    def _unlink_actions(self, menu: QMenu, *, row_ids: list[str] | None = None,
+                        refs: list[str] | None = None) -> None:
+        for text, plan in self.unlink_choices(row_ids=row_ids, refs=refs):
+            menu.addAction(text, lambda plan=plan: self._run(run_unlink_plan(self, plan)))
+
+    def _pick_payments(self, rows: list[dict[str, Any]]) -> None:
+        """Many to many: the highlighted entries to the payments ticked."""
+        from tahmeed.ui.accountant.proof.pick_payments_dialog import PickPaymentsDialog
+
+        rows = [r for r in rows if not is_add_back(r)]
+        if not rows:
+            return
+        pre = [p["ref"] for p in self.highlighted_payments()]
+        dlg = PickPaymentsDialog(rows, (self._analysis or {}).get("payments") or [], preselect=pre,
+                                 analysis=self._analysis, parent=self)
+        if dlg.exec() and dlg.picked:
+            by_ref = {p["ref"]: p for p in (self._analysis or {}).get("payments") or []}
+            self._quick_link([i for r in rows for i in r["ids"]], sum(float(r.get("amount") or 0) for r in rows),
+                             [by_ref[x] for x in dlg.picked if x in by_ref])
 
     def _unlink(self) -> None:
         if self._selected_row:
@@ -2080,19 +2464,34 @@ class ProofMain(QWidget):
             if line.get("status") == "outside":
                 self._run(mark_outside(self, line["ids"], clear=True))
                 return
-            _, link = link_context(self._analysis, row_ids=line["ids"])
-            if link:
-                self._run(unlink_with_reason(self, link_id=link["id"], row_ids=list(line["ids"]),
-                                             refs=list(link.get("payment_refs") or [])))
+            choices = self.unlink_choices(row_ids=list(line["ids"]))
+        elif len(self._selected_pays) > 1:
+            refs = [x["ref"] for x in self._selected_pays if x.get("status") == "linked"]
+            choices = self.unlink_choices(refs=refs) if refs else []
+            if len(choices) > 1:
+                from PySide6.QtGui import QCursor
+
+                menu = QMenu(self)
+                self._unlink_actions(menu, refs=refs)
+                menu.exec(QCursor.pos())
+                return
         elif self._selected_pay:
             p = self._selected_pay
-            if p.get("override") in ("internal", "not_ours"):
+            if p.get("override") == "not_ours":
                 self._run(clear_payment_status(self, [p["ref"]]))
                 return
-            _, link = link_context(self._analysis, ref=p["ref"])
-            if link:
-                self._run(unlink_with_reason(self, link_id=link["id"], row_ids=list(link.get("row_ids") or []),
-                                             refs=[p["ref"]]))
+            choices = self.unlink_choices(refs=[p["ref"]])
+        else:
+            return
+        if len(choices) == 1:
+            self._run(run_unlink_plan(self, choices[0][1]))
+        elif choices:  # a group: just this one out, or the whole group?
+            from PySide6.QtGui import QCursor
+
+            menu = QMenu(self)
+            self._unlink_actions(menu, row_ids=list(self._selected_row["ids"]) if self._selected_row else None,
+                                 refs=None if self._selected_row else [self._selected_pay["ref"]])
+            menu.exec(QCursor.pos())
 
     def _on_changed(self, day_from: Any, day_to: Any) -> None:
         """A manual action somewhere touched these days: reload if they overlap."""
@@ -2163,9 +2562,47 @@ class ProofPage(QWidget):
         self.main = ProofMain()
         self.stack.addWidget(self.main)
         self._context = None
+        self._setup_feedback()
         self.main.high_checks_changed.connect(self.high_checks_changed)
         self.main.context_requested.connect(self.open_context)
         self.main.search_picked.connect(self.open_hit)
+
+    # ── action feedback: a toast while the server works and the tables reload
+
+    def _setup_feedback(self) -> None:
+        from tahmeed.ui.widgets.nav_toast import NavToast
+
+        self.toast = NavToast(self)
+        self._done_text: str | None = None
+        proof_events.busy.connect(self._action_busy)
+        proof_events.done.connect(self._action_done)
+        proof_events.failed.connect(self._action_failed)
+        self.main.loaded.connect(self._tables_loaded)
+
+    def _action_busy(self, text: str) -> None:
+        self._done_text = None
+        self.toast.show_message(text, ms=60000)  # safety: never stays forever
+
+    def _action_done(self, text: str) -> None:
+        if self.main.loading:  # the change reloads the tables: say so until they show it
+            self._done_text = text
+            self.toast.show_message(f"{text} · updating", ms=60000)
+        else:
+            self._done_text = None
+            self.toast.show_success(text, ms=2500)
+
+    def _action_failed(self) -> None:
+        self._done_text = None
+        self.toast.dismiss()  # the action shows the error itself
+
+    def _tables_loaded(self, ok: bool) -> None:
+        text, self._done_text = self._done_text, None
+        if text is None:
+            return
+        if ok:
+            self.toast.show_success(text, ms=2500)
+        else:
+            self.toast.show_error(f"{text}, but the tables could not reload: press Re-match")
 
     def set_range(self, start: date, end: date | None = None) -> None:
         self.stack.setCurrentWidget(self.main)

@@ -8,7 +8,7 @@ Nothing here is ever deleted (D7). Two append-only collections:
   that shares a row or payment supersedes the older one (``status``
   ``active`` → ``superseded`` with who, when and why).
 * ``proof_overrides``: ``kind`` ``status`` (row *outside* the group; payment
-  *internal* transfer or *not ours*; ``clear`` ends one) or ``reopen`` (an
+  *not ours*; ``clear`` ends one; an old *internal* mark is no longer used) or ``reopen`` (an
   accountant unfreezes verified rows for a while, D8).
 
 The analysis lays this state over the automatic matching. Every action then
@@ -42,7 +42,7 @@ DIFF_REASONS = {
     "other": "Other (explain)",
 }
 ROW_STATUSES = {"outside": "Paid outside group"}
-PAYMENT_STATUSES = {"internal": "Internal transfer", "not_ours": "Not ours"}
+PAYMENT_STATUSES = {"not_ours": "Not ours"}
 REOPEN_HOURS = 2
 MAX_ACTION_DAYS = 7  # rows and payments of one action lie within a week
 
@@ -301,12 +301,72 @@ async def load_report_rows(db: Any, row_ids: list[str], *, money_in: bool = Fals
     return out
 
 
-async def load_transactions(db: Any, tx_ids: list[str], *, money_in: bool = False) -> list[dict[str, Any]]:
+UNSAVED = "unsaved:"
+
+
+def draft_doc(crid: str, row: dict[str, Any] | None) -> dict[str, Any]:
+    """A row of the desk PC's unsaved register draft, shaped like a register row."""
+    row = row or {}
+    day = str(row.get("day") or row.get("sheet") or "1970-01-01")
+    sheet = str(row.get("sheet") or day)
+    return {"_id": UNSAVED + crid, "amount": float(row.get("amount") or 0), "verified": False, "unsaved": True,
+            "date": datetime.fromisoformat(day).replace(tzinfo=timezone.utc),
+            "import_primary_date": datetime.fromisoformat(sheet).replace(tzinfo=timezone.utc),
+            "description": row.get("description") or ""}
+
+
+async def load_transactions(db: Any, tx_ids: list[str], *, money_in: bool = False,
+                            unsaved: dict[str, dict[str, Any]] | None = None,
+                            strict: bool = True) -> list[dict[str, Any]]:
     """Register rows by id; report lines (``<report id>:<line>``) too.
-    ``money_in``: report lines may be money in as well (status marks)."""
-    if any(str(t).startswith("unsaved:") for t in tx_ids):
-        raise ProofActionError(409, "row_unsaved",
-                               "This register row is not saved yet: save the register, then link or mark it")
+    ``money_in``: report lines may be money in as well (status marks).
+
+    ``unsaved``: the desk PC's draft rows (``client_row_id`` → row) the
+    request carries; a link may hold them (``unsaved:<client_row_id>``) and is
+    moved onto the saved row once the register is saved (``adopt_saved_drafts``).
+    Without the row (``strict`` off) it is still accepted, for the rest of an
+    older link."""
+    drafts = [str(t) for t in tx_ids if str(t).startswith(UNSAVED)]
+    out: list[dict[str, Any]] = []
+    if drafts:
+        if unsaved is None:
+            raise ProofActionError(409, "row_unsaved",
+                                   "This register row is not saved yet: save the register, then mark it")
+        for t in drafts:
+            crid = t[len(UNSAVED):]
+            if crid not in unsaved and strict:
+                raise ProofActionError(409, "row_unsaved",
+                                       "A register row is not saved yet and not in this PC's draft any more: "
+                                       "refresh Proof")
+            out.append(draft_doc(crid, unsaved.get(crid)))
+        tx_ids = [t for t in tx_ids if not str(t).startswith(UNSAVED)]
+    if not tx_ids:
+        return out
+    return out + await _load_saved(db, tx_ids, money_in=money_in)
+
+
+async def adopt_saved_drafts(db: Any) -> int:
+    """Links made on draft rows (``unsaved:<client_row_id>``) follow the rows
+    once the register is saved: their ids become the saved rows' ids."""
+    docs = [d async for d in db[LINKS].find(
+        {"status": "active", "transaction_ids": {"$regex": "^" + UNSAVED}}, {"transaction_ids": 1})]
+    if not docs:
+        return 0
+    crids = {t[len(UNSAVED):] for d in docs for t in d["transaction_ids"] if str(t).startswith(UNSAVED)}
+    saved = {}
+    async for t in db.transactions.find({"client_row_id": {"$in": list(crids)}, "trashed": {"$ne": True}},
+                                        {"client_row_id": 1}):
+        saved.setdefault(t["client_row_id"], str(t["_id"]))
+    n = 0
+    for d in docs:
+        ids = [saved.get(t[len(UNSAVED):], t) if str(t).startswith(UNSAVED) else t for t in d["transaction_ids"]]
+        if ids != d["transaction_ids"]:
+            await db[LINKS].update_one({"_id": d["_id"]}, {"$set": {"transaction_ids": ids}})
+            n += 1
+    return n
+
+
+async def _load_saved(db: Any, tx_ids: list[str], *, money_in: bool = False) -> list[dict[str, Any]]:
     report_ids = [t for t in tx_ids if is_report_row(t)]
     tx_ids = [t for t in tx_ids if not is_report_row(t)]
     from_report = await load_report_rows(db, report_ids, money_in=money_in) if report_ids else []

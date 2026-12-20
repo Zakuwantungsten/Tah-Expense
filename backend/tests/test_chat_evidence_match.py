@@ -541,3 +541,93 @@ async def test_real_reply_quotes_agree_with_automatic_links(mongo_db, tmp_path):
     started = time.perf_counter()
     await analyse(mongo_db, range_from="2026-12-15", range_to="2026-12-15", use_register=False)
     assert time.perf_counter() - started < 2
+
+
+def _report_with_undated_line() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["S/NO", "DATE", "", "DESCRIPTION", "TRUCK NO.", "", "", "", "", "MEMO", "NOTES",
+               "TZS", "USD", "RECEIPT", "OWNERSHIP", "APR BY"])
+    ws.append(["", "", "", "NO DATE YET", "T1 AAA", "", "", "", "", "", "", -1_000, None, "", "", ""])
+    ws.append([1, "16/12/2026", "", "BOSS SALIM-SHEMSA", "", "", "", "", "", "", "REFUND TO MY FLOAT",
+               -3_550_000, None, "", "", "SALIM"])
+    # no S/N, no date, a Kenyan plate: the line above's day
+    ws.append(["", None, "", "HUB BEARING", "KDQ 941D", "", "", "", "", "", "REFUND TO MY FLOAT",
+               "(260,000.00)", None, "RECEIPT", "", "AHMED"])
+    ws.append([2, "16/12/2026", "", "", "T2 BBB", "", "", "", "", "", "", -5_000, None, "", "", ""])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_report_line_without_a_date_takes_the_date_above():
+    parsed = parse_report(_report_with_undated_line(), "MATUMIZI YA 17-12-2026.xlsx")
+    hub = next(r for r in parsed.rows if r["description"] == "HUB BEARING")
+    assert hub["day"] == "2026-12-16" and hub["truck"] == "KDQ 941D" and hub["tzs"] == -260_000
+    assert hub["dated_above"] and parsed.no_date == 1
+    assert parsed.dropped_no_date == 1  # nothing above the first line to take a date from
+    assert len(parsed.rows) == 2
+    # the lines to fix or skip, with their Excel row and the date from above
+    probs = [(p["excel_row"], p["reason"], p["description"], p["day"]) for p in parsed.problems]
+    assert probs == [(2, "missing_date", "NO DATE YET", None),
+                     (4, "missing_date", "HUB BEARING", "2026-12-16"),
+                     (5, "empty_description", "", "2026-12-16")]
+
+
+def test_report_fixes_skip_or_keep_problem_lines():
+    from app.chat_evidence.report import apply_fixes
+
+    parsed = apply_fixes(parse_report(_report_with_undated_line(), "r.xlsx"), [
+        {"line": 3, "skip": True},                                   # HUB BEARING out
+        {"line": 4, "description": "parking"},                      # no description: kept, named
+        {"line": 1, "day": "2026-12-15"},                           # no date, nothing above: dated by hand
+    ])
+    got = {r["description"]: r["day"] for r in parsed.rows}
+    assert got == {"NO DATE YET": "2026-12-15", "BOSS SALIM-SHEMSA": "2026-12-16", "PARKING": "2026-12-16"}
+
+
+async def test_a_report_kept_by_the_old_reader_is_read_again(mongo_db, tmp_path):
+    settings = _settings(tmp_path)
+    await _load(settings, mongo_db)
+    app = create_app(settings=settings, database=SimpleNamespace(db=mongo_db))
+    app.state.settings = settings
+    app.state.database = SimpleNamespace(db=mongo_db)
+    app.dependency_overrides[current_user] = lambda: ACTOR
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        upload = await _upload(client, "MATUMIZI YA 17-12-2026.xlsx", _report_with_undated_line())
+        r = await client.post("/v1/proof/reports",
+                              json={"upload_id": upload, "range_from": "2026-12-16", "range_to": "2026-12-16"})
+        assert r.status_code == 201, r.text
+        rid = r.json()["_id"]
+        # as the old reader kept it: the undated line dropped
+        doc = await mongo_db.proof_reports.find_one({"_id": rid})
+        await mongo_db.proof_reports.update_one(
+            {"_id": rid}, {"$set": {"rows": [x for x in doc["rows"] if not x.get("dated_above")]},
+                           "$unset": {"reader": ""}})
+        r = await client.get("/v1/proof/analysis",
+                             params={"from": "2026-12-16", "to": "2026-12-16", "report_id": rid})
+        assert r.status_code == 200, r.text
+        assert "HUB BEARING" in [x["description"] for x in r.json()["rows"]]
+        again = await mongo_db.proof_reports.find_one({"_id": rid})
+        assert again["reader"] >= 2 and len(again["rows"]) == 2
+
+        # preview: the problem lines, nothing kept
+        n = await mongo_db.proof_reports.count_documents({})
+        r = await client.post("/v1/proof/reports/preview",
+                              json={"upload_id": await _upload(client, "r.xlsx", _report_with_undated_line()),
+                                    "range_from": "2026-12-16", "range_to": "2026-12-16"})
+        assert r.status_code == 200, r.text
+        assert [p["reason"] for p in r.json()["problems"]] == ["missing_date", "missing_date", "empty_description"]
+        assert await mongo_db.proof_reports.count_documents({}) == n
+        # kept with the desk's choices; a re-read applies them again
+        upload = await _upload(client, "r2.xlsx", _report_with_undated_line())
+        r = await client.post("/v1/proof/reports", json={
+            "upload_id": upload, "range_from": "2026-12-16", "range_to": "2026-12-16",
+            "fixes": [{"line": 3, "skip": True}, {"line": 4, "description": "parking"}]})
+        assert r.status_code == 201, r.text
+        kept = await mongo_db.proof_reports.find_one({"_id": r.json()["_id"]})
+        assert [x["description"] for x in kept["rows"]] == ["BOSS SALIM-SHEMSA", "PARKING"]
+        await mongo_db.proof_reports.update_one({"_id": kept["_id"]}, {"$unset": {"reader": ""}})
+        r = await client.get("/v1/proof/analysis",
+                             params={"from": "2026-12-16", "to": "2026-12-16", "report_id": kept["_id"]})
+        assert sorted(x["description"] for x in r.json()["rows"]) == ["BOSS SALIM-SHEMSA", "PARKING"]

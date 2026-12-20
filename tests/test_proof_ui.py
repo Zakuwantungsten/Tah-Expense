@@ -47,16 +47,16 @@ def fake_analysis() -> dict:
     ]
     payments = [
         {"ref": "121515JH2U", "day": DAY, "time": "09:15", "posted_by": "Suada", "payee": "RAHMA",
-         "amount": 300000.0, "fee": 0, "commission": 0, "control_no": None, "internal": False,
+         "amount": 300000.0, "fee": 0, "commission": 0, "control_no": None,
          "status": "linked", "link_label": "T194 EQL", "row_count": 1, "link_ids": ["L1"],
          "bill_id": "m1", "bill_link": "reply-quote", "why": [], "reposted": False,
          "message_ids": ["m2"], "selcom_seq": 105, "selcom_seq_of": 150, "channel": "Airtel", "phone": "0662"},
         {"ref": "121515LBRF", "day": DAY, "time": "15:01", "posted_by": "Suada", "payee": "TAHMEED",
-         "amount": 3000.0, "fee": 0, "commission": 0, "control_no": "9943", "internal": False,
+         "amount": 3000.0, "fee": 0, "commission": 0, "control_no": "9943",
          "status": "linked", "link_label": "2 rows", "row_count": 2, "link_ids": ["L2"],
          "bill_id": None, "bill_link": "", "why": [], "reposted": True, "message_ids": ["m3"]},
         {"ref": "121615QAV1", "day": DAY, "time": "09:35", "posted_by": "Suada", "payee": "SUNDAY",
-         "amount": 100000.0, "fee": 0, "commission": 0, "control_no": None, "internal": False,
+         "amount": 100000.0, "fee": 0, "commission": 0, "control_no": None,
          "status": "not_linked", "link_label": "Not linked", "row_count": 0, "link_ids": [],
          "bill_id": None, "bill_link": "", "why": [], "reposted": False, "message_ids": ["m4"]},
     ]
@@ -298,7 +298,8 @@ def test_drawer_and_right_click_menus() -> None:
     assert page.drawer.context_btn.isEnabled()
     assert page.drawer.change_btn.isEnabled() and page.drawer.unlink_btn.isEnabled()
     texts = [a.text() for a in page.build_menu("matched").actions() if a.text()]
-    assert texts == ["Change link…", "Unlink…", "Open full context", "Select all shown (3)\tCtrl+A"]
+    assert texts == ["Change link…", "Unlink…", "Go to linked payment", "Open full context",
+                     "Select all shown (3)\tCtrl+A"]
     # Unlinked entry → Link to payment (closest amount first) + outside.
     page.tabs.set_current("entries")
     page.entries.selectRow(0)
@@ -306,7 +307,8 @@ def test_drawer_and_right_click_menus() -> None:
     texts = [a.text() for a in menu.actions() if a.text()]
     assert texts == ["Link 1 entry (750,000) to payment", "Mark paid outside group…", "Open full context"]
     sub = menu.actions()[0].menu()
-    assert [a.text() for a in sub.actions()] == ["09:35 · 100,000 · SUNDAY · 121615QAV1"]
+    assert [a.text() for a in sub.actions() if a.text()] == ["09:35 · 100,000 · SUNDAY · 121615QAV1",
+                                                             "Choose payments…"]
     # Highlighted payment in Unlinked chat is offered first.
     page.chat.selectRow(0)
     sub = page.build_menu("entries").actions()[0].menu()
@@ -315,8 +317,8 @@ def test_drawer_and_right_click_menus() -> None:
     page.tabs.set_current("chat")
     assert page.drawer.change_btn.text() == "Link…"
     texts = [a.text() for a in page.build_menu("chat").actions() if a.text()]
-    assert texts == ["Link 1 payment (100,000) to entry", "Choose entries…\tCtrl+L", "Open full context",
-                     "Copy transaction ID"]
+    assert texts == ["Link 1 payment (100,000) to entry", "Choose entries…\tCtrl+L", "Check against paid list…",
+                     "Open full context", "Copy transaction ID"]
     sub = page.build_menu("chat").actions()[0].menu()
     assert sub.actions()[0].text() == "The 1 highlighted entry · 750,000"
     # Switching tabs shows that tab's selection in the drawer.
@@ -466,6 +468,7 @@ def test_refused_report_stops_the_import(tmp_path, monkeypatch) -> None:
         return {}
 
     monkeypatch.setattr(chunked_transfer, "stage_files", fake_stage)
+    monkeypatch.setattr(proof_service, "preview_report", refuse)  # read before it is kept
     monkeypatch.setattr(proof_service, "create_report", refuse)
     monkeypatch.setattr(proof_service, "create_batch", fake_batch)
     dlg._busy = True
@@ -473,6 +476,29 @@ def test_refused_report_stops_the_import(tmp_path, monkeypatch) -> None:
     assert batches == []  # the chat export was not imported
     assert "it covers 2026-12-15" in dlg.note.text() and "Nothing was imported" in dlg.note.text()
     assert not dlg._busy and dlg.result() == 0  # still open, not accepted
+
+    # problem lines shown and the review cancelled: nothing kept, nothing imported
+    from tahmeed.ui.accountant.proof import report_problems
+
+    kept: list = []
+
+    async def preview(*_a, **_k):
+        return {"problems": [{"line": 1, "reason": "missing_date", "description": "HUB", "day": None}]}
+
+    async def cancel(problems, day, parent=None):
+        assert problems[0]["description"] == "HUB"
+        return None
+
+    async def keep(*a, **k):
+        kept.append(k)
+        return {"_id": "r1"}
+
+    monkeypatch.setattr(proof_service, "preview_report", preview)
+    monkeypatch.setattr(report_problems, "review_problems", cancel)
+    monkeypatch.setattr(proof_service, "create_report", keep)
+    dlg._busy = True
+    aio.run(dlg._send([str(excel)], date(2026, 12, 17), date(2026, 12, 17)))
+    assert kept == [] and batches == [] and "cancelled" in dlg.note.text()
 
 
 def test_page_follows_background_scan_then_rematches(monkeypatch) -> None:
@@ -895,7 +921,7 @@ def test_link_dialog_lists_open_entries_and_flags_a_difference(monkeypatch) -> N
     assert dlg.ok.text() == "Link" and not dlg.ok.isEnabled()
     dlg.table.item(0, 0).setCheckState(Qt.Checked)  # r4
     dlg.table.item(1, 0).setCheckState(Qt.Checked)  # rep:7: many entries, one payment
-    assert dlg.sum_text.text() == "2 entries · 105,000"
+    assert dlg.sum_text.text() == "Ticked 2 entries · TZS 105,000"
     assert dlg.flag.text().startswith("⚠ Over 5,000") and dlg.ok.isEnabled()  # flagged, not blocked
     assert dlg.ok.text() == "Link 2 entries"
     assert diff_text(100.0, 100.0) == ("Equals the payment", "green")
@@ -941,7 +967,7 @@ def test_link_dialog_accepts_weak_link_and_marks_not_ours(monkeypatch) -> None:
     asyncio.run(dlg._do_mark("not_ours", "supplier refund"))
     assert seen[1] == ("payment", [pay["ref"]], "not_ours", {"note": "supplier refund"})
     labels = [a.text() for a in dlg.more.menu().actions()]
-    assert labels == ["Internal transfer (company wallet)…", "Not ours / ignore…"]
+    assert labels == ["Not ours / ignore…"]
 
 
 def test_right_click_links_either_side_and_flags_differences(monkeypatch) -> None:
@@ -1246,3 +1272,554 @@ def test_all_entries_includes_add_backs_and_totals_like_excel() -> None:
     labels = [act.text() for act in page.build_menu("entries_all").actions()]
     assert "Mark as deduct" in labels and not any(x.startswith("Link") for x in labels)
     assert all(x["id"] != "m1" for x in page.highlighted_entries())
+
+
+def test_several_confirmations_in_one_message_are_shown_one_by_one() -> None:
+    from tahmeed.ui.accountant.proof.context_view import confirmation_parts
+
+    a = "121615QAV1 Accepted. You have sent TZS 100,000.00 to A - Halo Pesa (0622643096) on x."
+    b = "You have sent TZS 165,000.00 to B - Airtel Money (255782324883) on y."
+    body = f"BS AHMED\n{a}\n\n{b}"
+    m = {"body": body, "payments": [
+        {"ref": "NOREF-abc", "amount": 165000.0, "start": body.index(b)},
+        {"ref": "121615QAV1", "amount": 100000.0, "start": body.index(a)},
+    ]}
+    parts = confirmation_parts(m)
+    assert [h for h, _ in parts] == ["", "1 of 2 · 121615QAV1 · TZS 100,000", "2 of 2 · no ref · TZS 165,000"]
+    assert parts[1][1].strip() == a and parts[2][1].strip() == b
+    assert confirmation_parts({"body": a, "payments": [{"ref": "X", "start": 0}]}) is None
+
+
+def test_paid_sheet_table_gives_blocks() -> None:
+    _app()
+    from tahmeed.ui.accountant.proof.paid_sheet_dialog import PaidSheetDialog
+
+    dlg = PaidSheetDialog(date(2026, 12, 16), date(2026, 12, 16), defer=True)
+    dlg.set_blocks([
+        {"title": "MUCUBA COUNCIL", "phone": "622643096", "total": 20000.0,
+         "lines": [{"truck": "T605EDD", "label": "T605 EDD", "amount": 10000.0},
+                   {"truck": "T702EHJ", "label": "T702 EHJ", "amount": 10000.0}]},
+    ])
+    blocks = dlg.blocks()
+    assert blocks == [{"title": "MUCUBA COUNCIL", "phone": "0622643096", "total": 20000.0, "lines": [
+        {"truck": "T605 EDD", "label": "T605 EDD", "amount": 10000.0},
+        {"truck": "T702 EHJ", "label": "T702 EHJ", "amount": 10000.0}]}]
+    # A line added by hand ("10k") changes the sum: the written total no longer stands.
+    dlg._append("MUCUBA COUNCIL", "0622643096", "T706 DXY", "10k")
+    (b,) = dlg.blocks()
+    assert b["lines"][-1]["amount"] == 10000.0 and b["total"] is None
+    assert dlg.save_btn.isEnabled()
+    dlg._save()
+    assert dlg.result["blocks"] == dlg.blocks() and dlg.result["path"] is None
+
+
+def test_drawer_offers_the_paid_sheet() -> None:
+    _app()
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from tahmeed.ui.accountant.proof.proof_page import Drawer
+
+    d = Drawer()
+    hits: list = []
+    d.sheet_requested.connect(lambda: hits.append(1))
+    d.sheets_requested.connect(lambda: hits.append(2))
+    pay = {"ref": "121615QAV1", "amount": 100000.0, "payee": "A", "posted_by": "Suada", "time": "09:35",
+           "sheet": {"name": "PKG.xlsx", "title": "MUCUBA COUNCIL", "lines": 10, "amount": 100000.0}}
+    d.show_item(title="x", status=("Exact", "green"), explain="", bills=[], payments=[pay],
+                warnings=[], message_ids=[], can_open=True)
+    texts = [w.text() for w in d.findChildren(QLabel)]
+    assert any("MUCUBA COUNCIL · 10 lines" in t for t in texts)
+    btn = next(b for b in d.findChildren(QPushButton) if b.text() == "Check against paid list…")
+    btn.click()
+    next(b for b in d.findChildren(QPushButton) if b.text() == "Kept lists…").click()
+    assert hits == [1, 2]
+
+
+def test_link_dialog_ticks_unsaved_rows_and_highlights_like_excel(monkeypatch) -> None:
+    _app()
+    from PySide6.QtCore import QItemSelectionModel
+
+    from tahmeed.ui.accountant.proof.link_dialog import LinkDialog
+
+    async def no_saved(ref, **_k):
+        return {"rows": [], "payment": {"day": "2026-12-16"},
+                "message": "121615QBAC Accepted. You have sent TZS 130,000.00 to ISSA"}
+
+    monkeypatch.setattr(proof_service, "candidates", no_saved)
+    drafts = [{"id": f"unsaved:{i}", "day": "2026-12-16", "serial": 30 + i, "truck": f"T{i} DRF",
+               "description": "PARKING", "amount": 10000.0 * i, "status": "none"} for i in (1, 2, 3)]
+    dlg = LinkDialog([{"ref": "121615QBAC", "amount": 130000.0, "payee": "ISSA", "day": "2026-12-16"}],
+                     draft_rows=drafts)
+    asyncio.run(dlg._load())
+    assert "121615QBAC" in dlg.quote.text()
+    assert dlg.table.rowCount() == 3 and dlg.table.item(0, 6).text() == "Not saved"
+    assert dlg.empty.isHidden()  # no "save the register" text any more
+    dlg._cell_clicked(0, 3)  # double-click ticks a draft row too
+    first = dlg._shown[0]["id"]
+    assert dlg._checked == {first} and dlg.ok.isEnabled()
+    # highlight two rows: the footer counts and sums them, apart from the ticks
+    t = dlg.table
+    t.clearSelection()
+    for i in (1, 2):
+        t.selectionModel().select(t.model().index(i, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    hl = dlg.highlighted()
+    assert dlg.hl_text.text() == f"Highlighted 2 · TZS {S.money(sum(r['amount'] for r in hl))}"
+    texts = [a.text() for a in dlg.build_menu().actions() if a.text()]
+    assert texts[:2] == ["Tick highlighted (2)\tSpace", "Untick highlighted (0)"]
+    dlg.set_ticks(hl, True)
+    assert dlg._checked == {r["id"] for r in drafts}
+    assert dlg.sum_text.text() == "Ticked 3 entries · TZS 60,000"
+    dlg.clear_ticks()
+    assert not dlg._checked and not dlg.ok.isEnabled()
+
+
+def test_links_on_draft_rows_carry_the_drafts() -> None:
+    proof_service.remember_drafts([{"client_row_id": "c1", "amount": -5000}])
+    assert proof_service.drafts_for(["507f1f77bcf86cd799439011"]) == []
+    assert any(d["client_row_id"] == "c1" for d in proof_service.drafts_for(["unsaved:c1"]))
+
+
+def test_highlighted_rows_are_counted_and_summed_like_excel() -> None:
+    _app()
+    from PySide6.QtCore import QItemSelectionModel
+
+    page = ProofMain()
+    a = fake_analysis()
+    page.apply(a)
+    key = "entries_all"
+    t = page._tables[key]
+    lines = page._lines[key]
+    footer = page._footers[key]
+    all_label = footer.label
+    assert all_label.startswith("TOTAL") and not footer.selected
+    t.clearSelection()
+    sm = t.selectionModel()
+    for i in (0, 1):
+        sm.select(t.model().index(i, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    want = sum(float(ln["amount"]) for ln in lines[:2])
+    assert footer.selected and footer.label.startswith(f"SELECTED · 2 of {len(lines)} lines")
+    assert footer.text_for(4) == S.money(want)
+    t.clearSelection()
+    t.selectRow(0)  # one row: back to the total of all shown rows
+    assert not footer.selected and footer.label == all_label
+
+
+def test_group_rows_offer_taking_one_out_or_the_whole_group() -> None:
+    from tahmeed.ui.accountant.proof.actions import plan_text, unlink_plan
+
+    _app()
+    page = ProofMain()
+    a = fake_analysis()
+    page.apply(a, [])
+    # a single link: one plain Unlink
+    assert [t for t, _ in page.unlink_choices(row_ids=["r1"])] == ["Unlink…"]
+    # one entry of the 2-row group: just it out (the other stays), or the whole group
+    (one, part), (whole_text, whole) = page.unlink_choices(row_ids=["r2"])
+    assert one.startswith("Take this entry out of the group…")
+    assert part == [{"link_id": "L2", "group_rows": 2, "group_refs": 1, "row_ids": ["r2"],
+                     "refs": ["121515LBRF"], "keep_ids": ["r3"], "keep_refs": ["121515LBRF"]}]
+    assert plan_text(part) == "1 entry taken out, 1 stays linked"
+    assert whole_text.startswith("Unlink the whole group…")
+    assert whole[0]["row_ids"] == ["r2", "r3"] and whole[0]["keep_ids"] == []
+    # both rows of the group highlighted: nothing would stay, so one plain Unlink
+    assert [t for t, _ in page.unlink_choices(row_ids=["r2", "r3"])] == ["Unlink…"]
+    # rows of two links at once
+    steps = unlink_plan(a, row_ids=["r1", "r2"])
+    assert [s["link_id"] for s in steps] == ["L1", "L2"] and steps[0]["keep_ids"] == []
+    # the menu on a highlighted group row
+    page.matched.selectRow(1)
+    texts = [x.text() for x in page.build_menu("matched").actions() if x.text()]
+    assert texts[0] == "Change link…" and texts[1].startswith("Take this entry out")
+    assert texts[2].startswith("Unlink the whole group")
+
+
+def test_a_payment_can_be_taken_out_of_a_group_of_payments() -> None:
+    from tahmeed.ui.accountant.proof.actions import unlink_plan
+
+    a = fake_analysis()
+    a["links"][1]["payment_refs"] = ["121515LBRF", "121615QAV1"]
+    (step,) = unlink_plan(a, refs=["121615QAV1"])
+    assert step["row_ids"] == ["r2", "r3"] and step["refs"] == ["121615QAV1"]
+    assert step["keep_ids"] == ["r2", "r3"] and step["keep_refs"] == ["121515LBRF"]
+
+
+def test_highlighted_entries_link_to_several_payments() -> None:
+    from tahmeed.ui.accountant.proof.pick_payments_dialog import PickPaymentsDialog
+
+    _app()
+    a = fake_analysis()
+    rows = [a["rows"][3]]
+    dlg = PickPaymentsDialog(rows, a["payments"], preselect=["121615QAV1"])
+    # unlinked payments only, until "Show linked too"
+    assert [p["ref"] for p in dlg.visible_payments()] == ["121615QAV1"]
+    dlg.show_linked.setChecked(True)
+    assert len(dlg.visible_payments()) == 3
+    dlg.table.item([p["ref"] for p in dlg._shown].index("121515JH2U"), 0).setCheckState(Qt.Checked)
+    assert dlg.ticked_total() == 400000.0
+    assert "differs by 350,000" in dlg.sum_text.text()
+    dlg._accept()
+    assert sorted(dlg.picked) == ["121515JH2U", "121615QAV1"]
+
+
+def test_payment_picker_has_the_chat_beside_and_a_click_highlights_the_row(monkeypatch) -> None:
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QFrame
+
+    from tahmeed.ui.accountant.proof.pick_payments_dialog import PickPaymentsDialog
+
+    _app()
+    a = fake_analysis()
+    msgs = [{"id": "m4", "ts": "2026-12-15T06:35:00", "day": DAY, "time": "09:35", "sender": "Suada",
+             "body": "121615QAV1 Accepted. You have sent TZS 100,000.00 to SUNDAY", "quote": None,
+             "files": [], "file_names": [], "payments": [{"ref": "121615QAV1", "amount": 100000.0}]},
+            {"id": "m5", "ts": "2026-12-15T06:40:00", "day": DAY, "time": "09:40", "sender": "Innocent",
+             "body": "ok", "quote": None, "files": [], "file_names": [], "payments": []}]
+
+    async def ctx(mid, **_k):
+        return {"messages": msgs}
+
+    monkeypatch.setattr(proof_service, "get_context", ctx)
+    dlg = PickPaymentsDialog([a["rows"][3]], a["payments"], analysis=a)
+    chat = dlg.chat
+    assert chat is not None and chat._compact
+    # only the conversation is shown, the whole day by default
+    assert chat._mode == "day" and not chat.reg_card.isVisibleTo(chat)
+    pay = next(p for p in a["payments"] if p["ref"] == "121615QAV1")
+    chat._pending_flash = "m4"
+    asyncio.run(chat._show({"day": DAY, "payments": [pay], "bill": None, "link": None, "row": None,
+                            "register": None}, chat._token))
+    assert set(chat._bubbles) == {"m4", "m5"}
+    # a click on the confirmation highlights its row in the list, without ticking it
+    frame = chat._bubbles["m4"].findChild(QFrame, "bubble")
+    press = QMouseEvent(QEvent.MouseButtonPress, QPointF(5, 5), QPointF(5, 5), Qt.LeftButton,
+                        Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(frame, press)
+    assert dlg.highlighted_refs() == ["121615QAV1"] and "121615QAV1" not in dlg._ticked
+    # a confirmation already linked: "Show linked too" turns on to show it
+    dlg.highlight_refs(["121515JH2U"])
+    assert dlg.show_linked.isChecked() and dlg.highlighted_refs() == ["121515JH2U"]
+
+
+def test_unlink_asks_to_confirm_not_a_reason(monkeypatch) -> None:
+    from tahmeed.ui.accountant.proof import actions
+
+    _app()
+    asked: list[str] = []
+    monkeypatch.setattr(actions, "confirm_unlink", lambda _p, text: asked.append(text) or True)
+    monkeypatch.setattr(actions, "ask_reason", lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked a reason")))
+    sent: list[tuple] = []
+
+    async def unlink(link_id, rows, refs, reason, **kw):
+        sent.append((link_id, rows, refs, reason))
+        return {"ok": True}
+
+    monkeypatch.setattr(proof_service, "unlink", unlink)
+    steps = actions.unlink_plan(fake_analysis(), row_ids=["r2"], whole=True)
+    assert asyncio.run(actions.run_unlink_plan(None, steps)) == {"ok": True}
+    assert asked == ["1 whole group unlinked (2 entries, 1 payment).\n\nUnlink?"]
+    assert sent == [("L2", ["r2", "r3"], ["121515LBRF"], "unlinked by hand")]
+
+
+def test_report_problem_lines_use_the_import_fix_dialog() -> None:
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QTableWidget
+
+    from tahmeed.ui.accountant.proof.report_problems import fixes_from, problem_rows
+    from tahmeed.ui.dialogs.import_problem_rows_dialog import ImportProblemRowsDialog
+
+    _app()
+    problems = [
+        {"line": 72, "excel_row": 75, "reason": "missing_date", "serial": None, "description": "HUB BEARING",
+         "truck": "KDQ 941D", "tzs": -260000.0, "usd": None, "notes": "", "approver": "AHMED",
+         "day": "2026-12-16"},
+        {"line": 90, "excel_row": 93, "reason": "empty_description", "serial": 88, "description": "",
+         "truck": "T2 BBB", "tzs": -5000.0, "usd": None, "notes": "", "approver": "", "day": "2026-12-16"},
+    ]
+    rows = problem_rows(problems)
+    dlg = ImportProblemRowsDialog(SimpleNamespace(problem_rows=rows, primary_date=date(2026, 12, 17)))
+    # only the problem lines; the missing date starts as the line above's
+    assert dlg.findChild(QTableWidget).rowCount() == 2
+    assert dlg._date_edits[0].date().toString("yyyy-MM-dd") == "2026-12-16"
+    assert dlg._desc_edits[0].text() == "HUB BEARING"
+    dlg._toggle_skip(1)  # the line with no description: skipped
+    dlg._on_apply()
+    assert dlg.result() == ImportProblemRowsDialog.Accepted
+    assert fixes_from(rows) == [{"line": 72, "description": "HUB BEARING", "day": "2026-12-16"},
+                                {"line": 90, "skip": True}]
+
+
+def test_one_click_anywhere_in_the_tick_cell_ticks() -> None:
+    """The box ticks on the first click, wherever in its cell (Qt's own hit area missed it)."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    from tahmeed.ui.accountant.proof.link_dialog import LinkDialog
+    from tahmeed.ui.accountant.proof.pick_payments_dialog import PickPaymentsDialog
+
+    _app()
+    dlg = LinkDialog([fake_analysis()["payments"][2]])
+    dlg._rows = _candidates()["rows"]
+    dlg._pay_day = DAY
+    dlg._fill()
+    dlg.show()
+    t = dlg.table
+    QApplication.processEvents()
+
+    def click(row: int, dx: int) -> None:
+        r = t.visualRect(t.model().index(row, 0))
+        QTest.mouseClick(t.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(r.left() + dx, r.center().y()))
+
+    rid = dlg._shown[0]["id"]
+    for dx in (3, t.columnWidth(0) // 2, t.columnWidth(0) - 3):  # left edge, middle, right edge
+        click(0, dx)
+        assert rid in dlg._checked and t.item(0, 0).checkState() == Qt.Checked
+        click(0, dx)
+        assert rid not in dlg._checked and t.item(0, 0).checkState() == Qt.Unchecked
+    click(0, 3)
+    assert dlg.sum_text.text().startswith("Ticked 1 entry")
+    dlg.close()
+
+    a = fake_analysis()
+    pick = PickPaymentsDialog([a["rows"][3]], a["payments"])
+    pick.show()
+    QApplication.processEvents()
+    pt = pick.table
+    ref = pick._shown[0]["ref"]
+    was = ref in pick._ticked
+    r = pt.visualRect(pt.model().index(0, 0))
+    QTest.mouseClick(pt.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(r.left() + 3, r.center().y()))
+    assert (ref in pick._ticked) is not was
+    pick.close()
+
+
+def test_actions_show_a_toast_until_the_tables_reload(monkeypatch) -> None:
+    """Link / unlink: a toast while the server works, "· updating" while the
+    tables reload, then the green result; a failure just clears it."""
+    import asyncio
+
+    from tahmeed.ui.accountant.proof import actions
+    from tahmeed.ui.accountant.proof.events import proof_events
+    from tahmeed.ui.accountant.proof.proof_page import ProofPage
+
+    _app()
+    page = ProofPage()
+    page.resize(1200, 800)
+    page.show()
+    monkeypatch.setattr(actions.QMessageBox, "warning", lambda *a, **k: None)
+    toast = page.toast
+
+    async def ok():
+        assert toast.isVisible() and toast.display_text().startswith("Unlinking")
+        page.main.loading = True  # as when proof_events.changed starts a reload
+        return {"ok": True}
+
+    assert asyncio.run(actions.run_action(page, ok, busy="Unlinking", done="Unlinked")) == {"ok": True}
+    assert toast.display_text().startswith("Unlinked · updating")
+    page.main.loading = False
+    page.main.loaded.emit(True)
+    assert toast.display_text() == "Unlinked" and toast._kind == "success"
+
+    async def boom():
+        raise RuntimeError("network down")
+
+    assert asyncio.run(actions.run_action(page, boom, busy="Linking", done="Linked")) is None
+    assert not toast.isVisible()
+
+    page.main.loading = False  # nothing to reload: the result shows at once
+    proof_events.done.emit("Cleared")
+    assert toast.display_text() == "Cleared"
+    page.close()
+
+
+def test_clicked_payment_shows_its_linked_entries_and_the_difference(monkeypatch) -> None:
+    """All transactions: the drawer lists every entry the payment is linked to,
+    their total against the payment, and the difference."""
+    from tahmeed.ui.accountant.proof.proof_page import ProofPage
+
+    _app()
+    page = ProofPage()
+    page.resize(1400, 900)
+    m = page.main
+    monkeypatch.setattr(m.drawer, "_load_files", lambda *a, **k: _noop())
+    a = fake_analysis()
+    m.apply(a)
+
+    def drawer_text() -> str:
+        return " ".join(w.text() for w in m.drawer.findChildren(type(S.label(""))))
+
+    m._show_pay(m._pays_by_ref["121515LBRF"])  # 2 entries, 1,000 + 2,000 = 3,000 paid
+    text = drawer_text()
+    assert "Linked entries (2) · Register" in text
+    assert text.count("CARBON PERMIT") >= 2 and "S/N 2" in text and "S/N 3" in text
+    assert "Entries <b>3,000</b>" in text and "✓ equal" in text
+
+    a["payments"][1]["amount"] = 2500.0  # paid less than the entries
+    m.apply(a)
+    m._show_pay(m._pays_by_ref["121515LBRF"])
+    assert "short by" not in drawer_text() and "over by 500" in drawer_text()
+
+    m._show_pay(m._pays_by_ref["121615QAV1"])  # not linked: no entries card
+    assert "Linked entr" not in drawer_text()
+
+
+async def _noop() -> None:
+    return None
+
+
+def test_right_click_payment_goes_to_its_linked_entries(monkeypatch) -> None:
+    """Right-click a linked payment → Go to linked entr(y|ies): All entries opens
+    with them highlighted, even when a search was hiding them."""
+    from tahmeed.ui.accountant.proof.proof_page import ProofPage
+
+    _app()
+    page = ProofPage()
+    page.resize(1400, 900)
+    m = page.main
+    monkeypatch.setattr(m.drawer, "_load_files", lambda *a, **k: _noop())
+    m.apply(fake_analysis())
+
+    def actions_of(menu):
+        out = {}
+        for act in menu.actions():
+            if act.menu():
+                out.update({f"{act.text()} > {k}": v for k, v in actions_of(act.menu()).items()})
+            elif act.text():
+                out[act.text()] = act
+        return out
+
+    def highlighted_ids() -> set[str]:
+        return {i for ln in m._selected_lines("entries_all") for i in ln["ids"]}
+
+    # one entry: a plain "Go to linked entry"
+    m.tabs.set_current("all")
+    lines = m._lines["all"]
+    m._tables["all"].selectRow(next(i for i, p in enumerate(lines) if p["ref"] == "121515JH2U"))
+    acts = actions_of(m.build_menu("all"))
+    m.search.edit.setText("zzz-nothing")  # a search that hides every entry
+    acts["Go to linked entry"].trigger()
+    assert m.tabs.current == "entries_all" and highlighted_ids() == {"r1"}
+
+    # two entries: a sub-menu with "Highlight all" and each entry
+    m.tabs.set_current("all")
+    m._tables["all"].clearSelection()
+    m._tables["all"].selectRow(next(i for i, p in enumerate(m._lines["all"]) if p["ref"] == "121515LBRF"))
+    acts = actions_of(m.build_menu("all"))
+    sub = [k for k in acts if k.startswith("Go to linked entries (2) > ")]
+    assert any("Highlight all 2" in k for k in sub) and sum("CARBON PERMIT" in k for k in sub) == 2
+    next(acts[k] for k in sub if "Highlight all" in k).trigger()
+    assert m.tabs.current == "entries_all" and highlighted_ids() == {"r2", "r3"}
+    assert all(not m._tables["entries_all"].isRowHidden(i) for i, ln in enumerate(m._lines["entries_all"])
+               if set(ln["ids"]) & {"r2", "r3"})
+
+    # an unlinked payment has no "Go to" item
+    m.tabs.set_current("all")
+    m._tables["all"].clearSelection()
+    m._tables["all"].selectRow(next(i for i, p in enumerate(m._lines["all"]) if p["ref"] == "121615QAV1"))
+    assert not any(k.startswith("Go to") for k in actions_of(m.build_menu("all")))
+
+
+def test_right_click_entry_goes_to_its_linked_payment(monkeypatch) -> None:
+    """Right-click a linked entry → Go to linked payment: All transactions
+    opens with it highlighted, even when a search was hiding it."""
+    from tahmeed.ui.accountant.proof.proof_page import ProofPage
+
+    _app()
+    page = ProofPage()
+    page.resize(1400, 900)
+    m = page.main
+    monkeypatch.setattr(m.drawer, "_load_files", lambda *a, **k: _noop())
+    a = fake_analysis()
+    m.apply(a)
+
+    def acts(key):
+        out = {}
+        for act in m.build_menu(key).actions():
+            if act.menu():
+                out.update({f"{act.text()} > {x.text()}": x for x in act.menu().actions() if x.text()})
+            elif act.text():
+                out[act.text()] = act
+        return out
+
+    def picked() -> set[str]:
+        return {p["ref"] for p in m._selected_lines("all")}
+
+    m.tabs.set_current("entries_all")
+    t = m._tables["entries_all"]
+    t.selectRow(next(i for i, ln in enumerate(m._lines["entries_all"]) if "r1" in ln["ids"]))
+    menu = acts("entries_all")
+    m.search.edit.setText("zzz-nothing")
+    menu["Go to linked payment"].trigger()
+    assert m.tabs.current == "all" and picked() == {"121515JH2U"}
+
+    # an entry paid by two confirmations: a sub-menu
+    a["rows"][0]["payment_refs"] = ["121515JH2U", "121615QAV1"]
+    m.apply(a)
+    m.tabs.set_current("entries_all")
+    t.clearSelection()
+    t.selectRow(next(i for i, ln in enumerate(m._lines["entries_all"]) if "r1" in ln["ids"]))
+    menu = acts("entries_all")
+    sub = [k for k in menu if k.startswith("Go to linked payments (2) > ")]
+    assert any("Highlight all 2" in k for k in sub) and any("SUNDAY" in k for k in sub)
+    next(menu[k] for k in sub if "Highlight all" in k).trigger()
+    assert picked() == {"121515JH2U", "121615QAV1"}
+
+    # an unlinked entry has none
+    m.tabs.set_current("entries_all")
+    t.clearSelection()
+    t.selectRow(next(i for i, ln in enumerate(m._lines["entries_all"]) if "r4" in ln["ids"]))
+    assert not any(k.startswith("Go to") for k in acts("entries_all"))
+
+
+def test_several_highlighted_payments_show_together_and_check_as_one(monkeypatch) -> None:
+    """Highlight several confirmations: the side panel shows them as one
+    combination (every bubble, their total, the entries their groups hold),
+    and right-click offers to check them against one paid list."""
+    from tahmeed.ui.accountant.proof import check_list_dialog as cld
+    from tahmeed.ui.accountant.proof.proof_page import ProofPage
+
+    _app()
+    page = ProofPage()
+    page.resize(1400, 900)
+    m = page.main
+    monkeypatch.setattr(m.drawer, "_load_files", lambda *a, **k: _noop())
+    m.apply(fake_analysis())
+
+    def drawer_text() -> str:
+        return " ".join(w.text() for w in m.drawer.findChildren(type(S.label(""))))
+
+    pays = [m._pays_by_ref[r] for r in ("121615QAV1", "121515LBRF", "121515JH2U")]
+    m._show_pays(pays)
+    text = drawer_text()
+    assert "3 payments together · TZS 403,000" in text
+    assert "2 linked, 1 not" in text
+    assert all(r in text for r in ("121615QAV1", "121515LBRF", "121515JH2U"))
+    assert "Linked entries (3)" in text and "Entries <b>303,000</b>" in text
+    assert m.drawer.change_btn.text() == "Link 3…"
+
+    opened: list = []
+
+    class Fake:
+        def __init__(self, sel, **kw):
+            opened.append([p["ref"] for p in sel])
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(cld, "CheckListDialog", Fake)
+    t = m._tables["all"]
+    m.tabs.set_current("all")
+    t.clearSelection()
+    from PySide6.QtCore import QItemSelectionModel
+
+    for i, ln in enumerate(m._lines["all"]):
+        t.selectionModel().select(t.model().index(i, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    menu = m.build_menu("all")
+    act = next(a for a in menu.actions() if "against paid list" in a.text())
+    assert act.text().startswith("Check 3 payments (403,000)")
+    act.trigger()
+    assert sorted(opened[0]) == ["121515JH2U", "121515LBRF", "121615QAV1"]
+    # the side panel button opens the same check for what it shows
+    m._paid_sheet()
+    assert len(opened) == 2 and sorted(opened[1]) == sorted(opened[0])

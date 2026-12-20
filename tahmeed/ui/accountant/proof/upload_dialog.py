@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QVBoxLayout,
@@ -46,6 +47,9 @@ from tahmeed.services.proof_preview import (
     trim_phone_export,
 )
 from tahmeed.ui.accountant.proof import style as S
+
+# The "Paid sheets (optional)" box in the import dialog. Off until it is needed again.
+SHOW_PAID_SHEETS = False
 
 _ZONE_READY = ("#9BD3AE", "#F3FBF6", "solid")
 _ZONE_EMPTY = ("#C7CDD6", "#F9FAFB", "dashed")
@@ -153,6 +157,8 @@ class UploadDialog(QDialog):
         self._web: list[tuple[str, ExportPreview]] = []
         self._phone: tuple[str, ExportPreview] | None = None
         self._excel: str = ""
+        # Paid sheets (the Excel a payment paid): {"name", "path", "blocks", "text"}
+        self._sheets: list[dict[str, Any]] = []
         self._busy = False
         self._cancel = False
         self._tmp = ""
@@ -258,6 +264,31 @@ class UploadDialog(QDialog):
         for i in range(3):
             zones.setColumnStretch(i, 1)
         body.addLayout(zones)
+
+        # paid sheets: the Excel a payment paid (often "<Media omitted>" in the export)
+        ps = QFrame()
+        ps.setObjectName("sheetsbox")
+        ps.setStyleSheet(f"QFrame#sheetsbox {{ border:1px solid {S.BORDER}; border-radius:10px; background:transparent; }}")
+        pl = QHBoxLayout(ps)
+        pl.setContentsMargins(14, 8, 10, 8)
+        pl.setSpacing(8)
+        pv = QVBoxLayout()
+        pv.setSpacing(2)
+        pv.addWidget(S.label("Paid sheets (optional)", size=13, weight=600))
+        self.sheets_label = S.label("", color=S.MUTED, wrap=True)
+        pv.addWidget(self.sheets_label)
+        pl.addLayout(pv, 1)
+        self.sheet_file_btn = S.ghost_button("+ Excel…", size=12, pad="5px 10px")
+        self.sheet_file_btn.clicked.connect(self._add_sheet_file)
+        self.sheet_paste_btn = S.ghost_button("+ Paste / type…", size=12, pad="5px 10px")
+        self.sheet_paste_btn.clicked.connect(self._add_sheet_paste)
+        self.sheet_clear_btn = S.ghost_button("Clear", size=12, pad="5px 10px")
+        self.sheet_clear_btn.clicked.connect(self._clear_sheets)
+        for w in (self.sheet_file_btn, self.sheet_paste_btn, self.sheet_clear_btn):
+            pl.addWidget(w, 0, Qt.AlignVCenter)
+        # Hidden for now; flip SHOW_PAID_SHEETS to bring the box back.
+        ps.setVisible(SHOW_PAID_SHEETS)
+        body.addWidget(ps)
 
         # smart scan (D15)
         scan = QFrame()
@@ -402,6 +433,7 @@ class UploadDialog(QDialog):
         self._fill_web()
         self._fill_phone()
         self._fill_compare()
+        self._fill_sheets()
         self._fill_tiles()
         self._fill_warning()
         self.import_btn.setEnabled(not self._busy and self._range_ok() and bool(self._web or self._phone))
@@ -544,6 +576,48 @@ class UploadDialog(QDialog):
             self._fill_compare()
             self.r_report.setChecked(True)
 
+    # ── paid sheets
+
+    def _fill_sheets(self) -> None:
+        if not self._sheets:
+            self.sheets_label.setText("The Excel a payment paid (e.g. PKG AND CNL): each block is matched to "
+                                      "its confirmation, each line to its register row.")
+        else:
+            self.sheets_label.setText(" · ".join(x["name"] for x in self._sheets))
+        self.sheet_clear_btn.setVisible(bool(self._sheets))
+
+    def _add_sheet_file(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Paid Excel", str(Path.home() / "Downloads"), "Excel (*.xlsx *.xlsm);;All files (*)")
+        for p in paths:
+            if p not in [x.get("path") for x in self._sheets]:
+                self._sheets.append({"name": Path(p).name, "path": p, "blocks": None, "text": None})
+        self._fill_sheets()
+
+    def _add_sheet_paste(self) -> None:
+        from tahmeed.ui.accountant.proof.paid_sheet_dialog import PaidSheetDialog
+
+        a, b = self.range()
+        dlg = PaidSheetDialog(a, b, defer=True, parent=self)
+        if dlg.exec() and dlg.result:
+            self._sheets.append(dlg.result)
+            self._fill_sheets()
+
+    def _clear_sheets(self) -> None:
+        self._sheets = []
+        self._fill_sheets()
+
+    async def _save_sheets(self, a: date, b: date) -> list[str]:
+        """Keep the paid sheets for the imported days; the names not kept, with why."""
+        failed = []
+        for x in self._sheets:
+            try:
+                await proof_service.create_paid_sheet(a, b, path=x.get("path"), text=x.get("text"),
+                                                      blocks=x.get("blocks"), name=x["name"])
+            except Exception as exc:  # noqa: BLE001 — the import itself stands
+                failed.append(f"{x['name']} ({exc})")
+        return failed
+
     # ── import
 
     def _step(self, key: str, text: str, state: str) -> None:
@@ -570,7 +644,8 @@ class UploadDialog(QDialog):
         self._busy = True
         self._cancel = False
         self.import_btn.setEnabled(False)
-        for w in (self.d_from, self.d_to, self.lookback, self.scan_on, self.excel_btn):
+        for w in (self.d_from, self.d_to, self.lookback, self.scan_on, self.excel_btn,
+                  self.sheet_file_btn, self.sheet_paste_btn, self.sheet_clear_btn):
             w.setEnabled(False)
         schedule_coro(self._import())
 
@@ -615,7 +690,16 @@ class UploadDialog(QDialog):
                 ids, _up = await stage_files([self._excel], progress=None)
                 if not ids:
                     raise RuntimeError("The server does not accept chunked uploads.")
-                report = await proof_service.create_report(ids[0], a, b)
+                # Lines with no date or no description: fixed or skipped first.
+                from tahmeed.ui.accountant.proof.report_problems import review_problems
+
+                preview = await proof_service.preview_report(ids[0], a, b)
+                fixes = await review_problems(list(preview.get("problems") or []), a, parent=self)
+                if fixes is None:
+                    self._step("upload", "Upload", "failed")
+                    self._fail("Import cancelled at the report Excel's lines to check. Nothing was imported.")
+                    return
+                report = await proof_service.create_report(ids[0], a, b, fixes=fixes)
                 report_id = str(report.get("_id") or "")
             except Exception as exc:  # noqa: BLE001
                 self._step("upload", "Upload", "failed")
@@ -678,6 +762,7 @@ class UploadDialog(QDialog):
             self._finish(a, b, report_id)
             return
         self._step("match", "Match & check", "active")
+        failed = await self._save_sheets(a, b) if self._sheets else []
         try:
             await proof_service.get_analysis(a, b, report_id=report_id or None, fresh=True)
         except Exception as exc:  # noqa: BLE001
@@ -685,13 +770,17 @@ class UploadDialog(QDialog):
             return
         self._step("match", "Match & check", "done")
         self._progress(1.0)
+        if failed:
+            QMessageBox.warning(self, "Paid sheets", "Imported, but these paid sheets were not kept:\n"
+                                + "\n".join(failed) + "\n\nAdd them again from the payment's panel.")
         self._finish(a, b, report_id)
 
     def _fail(self, text: str) -> None:
         self._busy = False
         self.note.setText(text)
         self.note.setStyleSheet(f"color:#9B1C1C; font:12px {S.FONT}; background:transparent; border:none;")
-        for w in (self.d_from, self.d_to, self.lookback, self.scan_on, self.excel_btn):
+        for w in (self.d_from, self.d_to, self.lookback, self.scan_on, self.excel_btn,
+                  self.sheet_file_btn, self.sheet_paste_btn, self.sheet_clear_btn):
             w.setEnabled(True)
         self._refresh_all()
 

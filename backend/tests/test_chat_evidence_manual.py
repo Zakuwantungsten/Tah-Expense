@@ -216,6 +216,10 @@ async def test_candidates_and_access(mongo_db, tmp_path):
         r = await client.get("/v1/proof/payments/1215R0001/candidates")
         top = r.json()["rows"][0]
         assert top["truck"] == "T733 AAA" and {"truck", "amount", "date"} <= set(top["reasons"])
+        assert {"sheet", "payee"} <= set(top)
+        for row in r.json()["rows"]:  # each linked row's whole link comes along
+            if row.get("link_id"):
+                assert row["id"] in r.json()["links"][row["link_id"]]["row_ids"]
         r = await client.get("/v1/proof/payments/NOPE/candidates")
         assert r.status_code == 404
 
@@ -292,3 +296,71 @@ async def test_report_rows_can_be_linked_and_unlinked(mongo_db, tmp_path):
         assert r.status_code == 200, r.text
         result = (await client.get("/v1/proof/analysis", params=params)).json()
         assert {x["id"]: x["status"] for x in result["rows"]}[rows[0]] == "none"
+
+
+async def test_taking_one_entry_out_of_a_group_keeps_the_rest_linked(mongo_db, tmp_path):
+    settings = _settings(tmp_path)
+    ids = [str(i) for i in await _load(settings, mongo_db)]
+    t999, tigo = ids[SERIAL_T999 - 1], ids[SERIAL_TIGO - 1]
+    async with _client(settings, mongo_db) as client:
+        r = await client.post("/v1/proof/links", json={"transaction_ids": [t999, tigo], "payment_refs": [LONE_REF]})
+        assert r.status_code == 201, r.text
+        group = r.json()["link"]
+        r = await client.post("/v1/proof/unlink", json={
+            "link_id": group["_id"], "transaction_ids": [t999], "payment_refs": [LONE_REF],
+            "reason": "not this truck", "keep_ids": [tigo], "keep_refs": [LONE_REF]})
+        assert r.status_code == 200, r.text
+        kept = r.json()["kept"]
+        assert kept["transaction_ids"] == [tigo] and kept["payment_refs"] == [LONE_REF]
+        assert kept["difference"] == 50_000 - 39_975
+        old = await mongo_db.proof_links.find_one({"_id": ObjectId(group["_id"])})
+        assert old["status"] == "superseded"
+        after = await _analysis(client)
+        assert _row(after, SERIAL_T999)["status"] == "none"
+        row = _row(after, SERIAL_TIGO)
+        assert row["status"] == "manual" and row["payment_refs"] == [LONE_REF]
+        assert _pay(after, LONE_REF)["status"] == "linked"
+
+        # The whole group: nothing kept.
+        r = await client.post("/v1/proof/unlink", json={
+            "link_id": kept["_id"], "transaction_ids": [tigo], "payment_refs": [LONE_REF], "reason": "all wrong"})
+        assert r.status_code == 200 and r.json()["kept"] is None
+        again = await _analysis(client)
+        assert _row(again, SERIAL_TIGO)["status"] == "none"
+        assert _pay(again, LONE_REF)["status"] == "not_linked"
+
+
+async def test_a_draft_row_can_be_linked_and_the_link_follows_it_once_saved(mongo_db, tmp_path):
+    from datetime import datetime
+
+    settings = _settings(tmp_path)
+    await _load(settings, mongo_db)
+    draft = {"client_row_id": "crid-1", "day": DAY, "sheet": DAY, "serial": 50, "item": "",
+             "description": "PARKING KURASINI", "truck": "T972 DVK", "amount": -50_000, "approver": ""}
+    body = {"range_from": DAY, "range_to": DAY, "sheet_from": DAY, "sheet_to": DAY, "unsaved": [draft]}
+    async with _client(settings, mongo_db) as client:
+        # without the draft rows the server cannot know the row
+        r = await client.post("/v1/proof/links", json={"transaction_ids": ["unsaved:crid-1"],
+                                                       "payment_refs": [LONE_REF]})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "row_unsaved"
+        r = await client.post("/v1/proof/links", json={"transaction_ids": ["unsaved:crid-1"],
+                                                       "payment_refs": [LONE_REF], "unsaved": [draft]})
+        assert r.status_code == 201, r.text
+        assert r.json()["link"]["difference"] == 0
+        r = await client.post("/v1/proof/analysis", json=body)
+        row = next(x for x in r.json()["rows"] if x["id"] == "unsaved:crid-1")
+        assert row["status"] == "manual" and row["payment_refs"] == [LONE_REF]
+
+        # the register is saved: the link moves onto the saved row
+        res = await mongo_db.transactions.insert_one({
+            "date": datetime(2026, 12, 15), "day_order": 50, "truck_number": "T972 DVK",
+            "description": "PARKING KURASINI", "amount": -50_000, "currency": "TZS", "payee": "",
+            "client_row_id": "crid-1"})
+        r = await client.post("/v1/proof/analysis", json=body)
+        rows = r.json()["rows"]
+        assert not any(x["id"].startswith("unsaved:") for x in rows)
+        saved = next(x for x in rows if x["id"] == str(res.inserted_id))
+        assert saved["status"] == "manual" and saved["payment_refs"] == [LONE_REF]
+        link = await mongo_db.proof_links.find_one({"kind": "manual", "status": "active"})
+        assert link["transaction_ids"] == [str(res.inserted_id)]
+

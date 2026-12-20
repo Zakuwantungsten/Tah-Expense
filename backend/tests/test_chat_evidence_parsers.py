@@ -341,6 +341,12 @@ def test_reply_finds_the_file_it_answers():
     assert _quote_target(reply("PARKING_14_DEC.xlsx"), cands) is sheet  # quoted by its name
     assert _quote_target(reply("PARKING_14_DEC.xlsx", at=sheet["ts"]), cands) is sheet  # same minute
     assert _quote_target(reply(""), cands) is bare  # no caption: the latest file before
+    # a caption-less photo is quoted as "Image": the latest picture before, not a later Excel
+    xlsx = {"_id": "e", "ts": t0 + timedelta(minutes=8), "body": "", "files": ["PAID.xlsx"]}
+    assert _quote_target(reply("Image"), cands + [xlsx]) is bare
+    assert _quote_target(reply("Photo"), cands + [xlsx]) is bare
+    assert _quote_target(reply("Document"), cands + [xlsx]) is xlsx
+    assert _quote_target(reply("Video"), cands + [xlsx]) is None
     assert _quote_target(reply("nothing like any of these"), cands) is None
     # a minute before the photo was sent: the only earlier match is 11 days back (> 10)
     assert _quote_target(reply("T486 EEQ SHABAN HAMISI SOMBI", at=t0 - timedelta(minutes=1)), cands) is None

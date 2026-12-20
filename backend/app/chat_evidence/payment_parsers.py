@@ -19,7 +19,7 @@ from .textnorm import norm_phone, squash, to_number, trucks_in
 
 # Stops a lazy match from running into the next pasted confirmation.
 _NOT_NEXT = (
-    r"(?:(?!Umetuma|Umelipa|Zoezi la|Accepted\.|Confirmed\.|Control#|GEPG Payment"
+    r"(?:(?!Umetuma|Umelipa|Zoezi la|Accepted\.|Confirmed\.|You have sent|You have paid|Control#|GEPG Payment"
     r"|Malipo yamekamilika).)"
 )
 
@@ -27,10 +27,13 @@ FORMATS: list[tuple[str, re.Pattern[str]]] = [
     (
         "SELCOM",
         re.compile(
-            r"(?P<ref>[A-Z0-9]{8,12}) (?:Accepted|Confirmed)\. You have (?P<verb>sent|paid) TZS "
-            r"(?P<amt>[\d,]+(?:\.\d+)?) to (?P<name>.+?) - (?:(?P<net>[^()\n]+?) \()?"
-            r"(?P<acct>\d[\dA-Z]{5,})\)? on (?P<ts>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\."
-            r"(?P<tail>(?:(?![A-Z0-9]{8,12} (?:Accepted|Confirmed)\.)[^\n]){0,220})",
+            # The ref and "Accepted." may be cut off by hand; web exports
+            # wrap bold amounts in *…*; a line may break before "on".
+            r"(?:(?P<ref>(?=[A-Z0-9]*\d)[A-Z0-9]{8,12})\s*)?(?:(?:Accepted|Confirmed)\.\s*)?"
+            r"You have (?P<verb>sent|paid) TZS\s*\*?"
+            r"(?P<amt>[\d,]+(?:\.\d+)?)\*? to (?P<name>.+?) - (?:(?P<net>[^()\n]+?) \()?"
+            r"(?P<acct>\d[\dA-Z]{5,})\)?\s+on (?P<ts>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\."
+            r"(?P<tail>(?:(?!(?:[A-Z0-9]{8,12}\s*)?(?:(?:Accepted|Confirmed)\.\s*)?You have (?:sent|paid))[^\n]){0,220})",
             re.S,
         ),
     ),
@@ -133,14 +136,14 @@ FORMATS: list[tuple[str, re.Pattern[str]]] = [
 
 # Markers that each start one confirmation, to spot ones no format parsed.
 _MARKERS = re.compile(
-    r"(?:Accepted|Confirmed)\. You have|Zoezi la kuweka|Umetuma|Umelipa\b"
+    r"(?:Accepted|Confirmed)\.\s*You have|You have (?:sent|paid) TZS|Zoezi la kuweka|Umetuma|Umelipa\b"
 )
 _GEPG_PAYEE = re.compile(r"([^\n]+)\n\s*Payer [^\n]*\n\s*$")
 _ADA = re.compile(r"\bAda:?\s*(?:TSh\.?\s*)?([\d,]+(?:\.\d+)?)")
 
 FAILED_RE = re.compile(r"umesitishwa|imeshindikana|haikufanikiwa|transaction failed", re.I)
 LOOKS_LIKE_CONFIRMATION = re.compile(
-    r"(Accepted|Confirmed)\. You have|Umetuma|Umelipa|limefanikiwa|[Mm]uamala|yamekamilika|"
+    r"(Accepted|Confirmed)\.\s*You have|You have (?:sent|paid) TZS|Umetuma|Umelipa|limefanikiwa|[Mm]uamala|yamekamilika|"
     r"Control#|Kumbukumbu|TID:"
 )
 

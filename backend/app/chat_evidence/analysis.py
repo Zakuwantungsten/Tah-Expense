@@ -11,7 +11,6 @@ top; see ``manual.py``.
 from __future__ import annotations
 
 import hashlib
-import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import asdict, dataclass
@@ -21,18 +20,22 @@ from pymongo import UpdateOne
 
 from . import PARSER_VERSION, money_in
 from .bill_parser import parse_bill
-from .linker import Bill, Msg, Payment, Posting, collect_notes, link_bills
-from .manual import Overlay, ProofState, cache_updates, load_state, rejected, snapshot_usable
-from .payment_parsers import extract_payments
+from .linker import Bill, Msg, Payment, Posting, cash_out_allowance, collect_notes, link_bills
+from .paid_sheet import link_sheets, match_blocks, sheet_checks
+from .manual import (
+    Overlay,
+    ProofState,
+    adopt_saved_drafts,
+    cache_updates,
+    load_state,
+    rejected,
+    snapshot_usable,
+)
+from .payment_parsers import extract_payments, missed_confirmations
 from .register_match import Row, RowLink, match_register
 from ..transaction_ops import register_day_range_clause
 from .rules import LABELS, SEVERITY_ORDER, run_checks
 from .textnorm import EAT
-
-# Wallets of the company itself: money sent there is an internal transfer,
-# attributed to whoever posted the confirmation (D5). Overridable in
-# system_settings key ``proof_company_wallets`` (names or phone numbers).
-DEFAULT_COMPANY_WALLETS = ["TAHMEED"]
 
 BILL_LOOKBACK_DAYS = 4
 PAYMENT_SLACK_DAYS = 1
@@ -78,32 +81,16 @@ def _msg(doc: dict[str, Any]) -> Msg:
     )
 
 
-async def company_wallets(db: Any) -> list[str]:
-    doc = await db.system_settings.find_one({"key": "proof_company_wallets"})
-    value = (doc or {}).get("value")
-    if isinstance(value, list) and value:
-        return [str(v).upper() for v in value if str(v).strip()]
-    return DEFAULT_COMPANY_WALLETS
-
-
-def is_company_wallet(payee: str, acct: str, wallets: list[str]) -> bool:
-    up = (payee or "").upper()
-    digits = re.sub(r"\D", "", acct or "")
-    for w in wallets:
-        wd = re.sub(r"\D", "", w)
-        if wd and len(wd) >= 9 and digits.endswith(wd[-9:]):
-            return True
-        if not wd and w in up:
-            return True
-    return False
-
-
 async def load_chat(db: Any, start: date, end: date) -> tuple[list[Msg], list[Bill], list[Payment]]:
     lo = start - timedelta(days=BILL_LOOKBACK_DAYS)
     hi = end + timedelta(days=PAYMENT_SLACK_DAYS)
     msgs: dict[str, Msg] = {}
+    stale: dict[str, Any] = {}  # payment messages read by an older parser: id -> _id
     async for doc in db.chat_messages.find({"day": {"$in": _days(lo, hi)}}):
         msgs[str(doc["_id"])] = _msg(doc)
+        if (doc.get("kind") in ("payment", "unparsed")
+                and (doc.get("parser_version") or 0) < PARSER_VERSION):
+            stale[str(doc["_id"])] = doc["_id"]
 
     bills: list[Bill] = []
     refreshed: list[UpdateOne] = []
@@ -142,6 +129,8 @@ async def load_chat(db: Any, start: date, end: date) -> tuple[list[Msg], list[Bi
               if (start - timedelta(days=PAYMENT_SLACK_DAYS)).isoformat() <= m.day <= hi.isoformat()}
     from bson import ObjectId
 
+    await _reread_payments(db, [m for mid, m in msgs.items() if mid in window], stale)
+
     oids = [ObjectId(x) if ObjectId.is_valid(x) else x for x in window]
     pay_docs = [d async for d in db.chat_payments.find({"message_ids": {"$in": oids}})]
     missing = {str(mid) for d in pay_docs for mid in d.get("message_ids") or []} - set(msgs)
@@ -150,7 +139,6 @@ async def load_chat(db: Any, start: date, end: date) -> tuple[list[Msg], list[Bi
             {"_id": {"$in": [ObjectId(x) if ObjectId.is_valid(x) else x for x in missing]}}
         ):
             msgs[str(doc["_id"])] = _msg(doc)
-    wallets = await company_wallets(db)
     payments: list[Payment] = []
     for d in pay_docs:
         postings = []
@@ -184,12 +172,51 @@ async def load_chat(db: Any, start: date, end: date) -> tuple[list[Msg], list[Bi
                 txn_time=_aware(txn) if txn else None,
                 text_trimmed=bool(d.get("text_trimmed")),
                 ref_missing=bool(d.get("ref_missing")),
-                internal=not (d.get("channel") or "").endswith("BILL")
-                and is_company_wallet(d.get("payee") or "", d.get("acct") or "", wallets),
             )
         )
     payments.sort(key=lambda p: p.ts)
     return sorted(msgs.values(), key=lambda m: m.ts), bills, payments
+
+
+async def _reread_payments(db: Any, msgs: list[Msg], stale: dict[str, Any]) -> None:
+    """Read payment messages of an older parser again: confirmations it
+    missed (cut by hand, several in one message) are added; nothing is
+    removed or changed."""
+    from .store import payment_doc
+
+    todo = [m for m in msgs if m.id in stale]
+    if not todo:
+        return
+    now = datetime.now(timezone.utc)
+    pay_ops: list[UpdateOne] = []
+    msg_ops: list[UpdateOne] = []
+    for m in todo:
+        found = extract_payments(m.body)
+        missed = missed_confirmations(m.body, found)
+        for p in found:
+            row = payment_doc(p, day=m.day, posted_at=m.ts, posted_by=m.sender,
+                              message_id=stale[m.id], in_range=True, now=now)
+            pay_ops.append(UpdateOne({"ref": p.ref}, {"$setOnInsert": row,
+                                                      "$addToSet": {"message_ids": stale[m.id]}},
+                                     upsert=True))
+        kind = "payment" if found else m.kind
+        msg_ops.append(UpdateOne({"_id": stale[m.id]}, {"$set": {
+            "kind": kind, "unread_confirmations": missed, "parser_version": PARSER_VERSION}}))
+        m.kind, m.unread = kind, missed
+    if pay_ops:
+        await db.chat_payments.bulk_write(pay_ops, ordered=False)
+    await db.chat_messages.bulk_write(msg_ops, ordered=False)
+
+
+PAID_SHEETS = "chat_paid_sheets"
+
+
+async def load_paid_sheets(db: Any, range_from: str, range_to: str) -> list[dict[str, Any]]:
+    """Paid sheets kept for days near the range (not removed)."""
+    lo = (date.fromisoformat(range_from) - timedelta(days=2)).isoformat()
+    hi = (date.fromisoformat(range_to) + timedelta(days=2)).isoformat()
+    return [d async for d in db[PAID_SHEETS].find(
+        {"deleted_at": None, "day_from": {"$lte": hi}, "day_to": {"$gte": lo}}).sort("created_at", 1)]
 
 
 def _iso_day(value: Any) -> str:
@@ -307,6 +334,7 @@ class Layover:
 
 async def lay_over(db: Any, rows: list[Row], payments: list[Payment],
                    overlay: Overlay | None) -> Layover:
+    await adopt_saved_drafts(db)  # links made on draft rows follow them once saved
     state = await load_state(db, [r.id for r in rows], [p.ref for p in payments], overlay)
     rows_by_id = {r.id: r for r in rows}
     pays_by_ref = {p.ref: p for p in payments}
@@ -356,10 +384,9 @@ async def lay_over(db: Any, rows: list[Row], payments: list[Payment],
             diff_reason=pr.get("diff_reason"), source_id=link_id,
         ))
         taken.update(r.id for r in rs)
+    # Payments named after the company (e.g. TAHMEED TANZANIA LTD) are paid
+    # to people like any other: "Not ours" is the only way to set one aside.
     not_ours = {ref: o for ref, o in state.pay_status.items() if o.get("status") == "not_ours"}
-    for ref, o in state.pay_status.items():
-        if o.get("status") == "internal" and ref in pays_by_ref:
-            pays_by_ref[ref].internal = True
     return Layover(fixed=fixed, outside=outside, not_ours=not_ours, state=state)
 
 
@@ -411,7 +438,6 @@ async def analyse_rows(
     whatever dates their rows carry; default the chat range."""
     start, end = date.fromisoformat(range_from), date.fromisoformat(range_to)
     sheet_from, sheet_to = sheet_from or range_from, sheet_to or sheet_from or range_to
-    msgs, bills, payments = await load_chat(db, start, end)
     unsaved_used = 0
     if rows is None and use_register:
         rows, loaded_money = await load_register(db, date.fromisoformat(sheet_from), date.fromisoformat(sheet_to))
@@ -421,6 +447,9 @@ async def analyse_rows(
             unsaved_used = len(extra_rows) + len(extra_money)
             rows = sorted(rows + extra_rows, key=lambda r: (r.sheet, r.serial or 0))
             money = list(money or []) + extra_money
+    # The reconciled sheet (or report) decides the entries, whatever date they
+    # carry; they are compared with the chat of the export range chosen.
+    msgs, bills, payments = await load_chat(db, start, end)
     money_lines = await money_in.apply_marks(db, money or [])
 
     link_bills(payments, bills)
@@ -435,10 +464,21 @@ async def analyse_rows(
     taken_rows = {rid for lk in lay.fixed for rid in lk.row_ids} | set(lay.outside)
     taken_refs = {x for lk in lay.fixed for x in lk.payment_refs} | set(lay.not_ours)
     pool_rows = [r for r in rows or [] if r.id not in taken_rows]
-    pool_pays = [p for p in payments if p.ref not in taken_refs
-                 and not (lay.state.pay_status.get(p.ref, {}).get("status") == "internal")]
-    auto = [lk for lk in match_register(pool_rows, pool_pays, bills)
-            if not (lk.payment_refs and rejected(lk.row_ids, lk.payment_refs, lay.state))]
+    pool_pays = [p for p in payments if p.ref not in taken_refs]
+    # Paid sheets (the Excel a confirmation paid) first: line by line.
+    sheets = await load_paid_sheets(db, range_from, range_to)
+    pays_by_ref_all = {p.ref: p for p in payments}
+    sheet_results = match_blocks(sheets, [p for p in payments if p.ref not in lay.not_ours],
+                                 cash_out_allowance)
+    sheet_links = [lk for lk in link_sheets(sheet_results, pool_rows, pays_by_ref_all,
+                                            {p.ref for p in pool_pays}, cash_out_allowance)
+                   if not rejected(lk.row_ids, lk.payment_refs, lay.state)]
+    sheet_rows = {rid for lk in sheet_links for rid in lk.row_ids}
+    sheet_refs = {x for lk in sheet_links for x in lk.payment_refs}
+    auto = sheet_links + [
+        lk for lk in match_register([r for r in pool_rows if r.id not in sheet_rows],
+                                    [p for p in pool_pays if p.ref not in sheet_refs], bills)
+        if not (lk.payment_refs and rejected(lk.row_ids, lk.payment_refs, lay.state))]
     row_links = lay.fixed + auto
     ours = [p for p in payments if p.ref not in lay.not_ours]
 
@@ -451,6 +491,10 @@ async def analyse_rows(
 
     def in_range(day: str) -> bool:
         return range_from <= day <= range_to
+
+    checks += sheet_checks(sheet_results, sheets, pays_by_ref_all, in_range)
+    checks.sort(key=lambda c: SEVERITY_ORDER.get(c.severity, 9))
+    sheet_by_ref = {br.ref: br for br in sheet_results if br.ref}
 
     # ---- rows
     row_link: dict[str, RowLink] = {}
@@ -527,8 +571,6 @@ async def analyse_rows(
             status = "linked"
             first_row = next((r for r in rows or [] if r.id == links[0].row_ids[0]), None)
             label = (first_row.truck or first_row.description[:20]) if n_rows == 1 and first_row else f"{n_rows} rows"
-        elif p.internal:
-            status, label = "internal", "Internal"
         else:
             status, label = "not_linked", "Not linked"
         local = _local(p.ts)
@@ -536,7 +578,7 @@ async def analyse_rows(
             "ref": p.ref, "day": day, "time": local.strftime("%H:%M"),
             "posted_by": p.posted_by, "payee": p.payee, "acct": p.acct, "phone": p.phone,
             "channel": p.channel, "amount": p.amount, "fee": p.fee, "commission": p.commission,
-            "control_no": p.control_no, "internal": p.internal, "status": status,
+            "control_no": p.control_no, "status": status,
             "link_label": label, "row_count": n_rows,
             "link_ids": [_link_id(lk) for lk in links],
             "bill_id": p.bill.id if p.bill else None, "bill_link": p.link, "why": p.why,
@@ -544,8 +586,12 @@ async def analyse_rows(
             "message_ids": [post.msg.id for post in p.postings],
             "selcom_seq": p.selcom_seq, "selcom_seq_of": p.selcom_seq_of,
             "text_trimmed": p.text_trimmed,
+            "sheet": ({"sheet_id": sheet_by_ref[p.ref].sheet_id, "name": sheet_by_ref[p.ref].sheet_name,
+                       "title": sheet_by_ref[p.ref].block.title, "lines": len(sheet_by_ref[p.ref].block.lines),
+                       "amount": sheet_by_ref[p.ref].block.amount}
+                      if p.ref in sheet_by_ref else None),
             "note": (lay.state.pay_status.get(p.ref) or {}).get("note") or "",
-            "override": (lay.state.pay_status.get(p.ref) or {}).get("status"),
+            "override": "not_ours" if p.ref in lay.not_ours else None,
         })
 
     # ---- bills
@@ -601,9 +647,9 @@ async def analyse_rows(
         "fees": round(fees, 2),
         "cash_out": round(cash_out, 2),
         "commission": round(commission, 2),
-        "internal": round(sum(p.amount for p in in_pays if p.internal), 2),
         "coverage": round(linked_amount / register_total, 4) if register_total else None,
         "rows_not_linked": len(rows_open),
+        "sheet_lines_missing": sum(br.to_doc()["missing"] for br in sheet_results if br.ref),
         "rows_outside": len(lay.outside),
         "payments_not_ours": sum(1 for p in payments if p.ref in lay.not_ours and in_range(p.first.msg.day)),
         "rows_not_linked_amount": round(sum(r.amount for r in rows_open), 2),
@@ -651,6 +697,13 @@ async def analyse_rows(
             for lk in row_links
         ],
         "checks": check_docs,
+        "paid_sheets": [
+            {"id": str(sh["_id"]), "name": sh.get("name") or "", "source": sh.get("source") or "",
+             "day_from": sh.get("day_from"), "day_to": sh.get("day_to"),
+             "created_by_name": sh.get("created_by_name") or "",
+             "blocks": [br.to_doc() for br in sheet_results if br.sheet_id == str(sh["_id"])]}
+            for sh in sheets
+        ],
         "check_counts": {
             "by_severity": severity_counts,
             "by_type": [

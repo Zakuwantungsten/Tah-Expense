@@ -46,6 +46,9 @@ LABELS = {
     "cash_out_fee": "Cash-out fee not consistent",
     "paid_less": "Paid less (deduction written)",
     "row_amount_differs": "Row ≠ payment",
+    "sheet_line_missing": "Paid sheet line not in register",
+    "sheet_block_unpaid": "Paid sheet block, no confirmation",
+    "sheet_total_differs": "Paid sheet total ≠ its lines",
 }
 
 # Register lines for fees, bundles and transfer charges: no payment is posted
@@ -80,6 +83,8 @@ class Check:
             [self.type, *sorted(self.payment_refs), *sorted(self.bill_ids),
              *sorted(self.row_ids), *sorted(self.message_ids)]
         )
+        if not (self.payment_refs or self.bill_ids or self.row_ids or self.message_ids):
+            key += "|" + self.detail  # e.g. two paid-sheet blocks nobody paid
         return hashlib.sha1(key.encode()).hexdigest()[:16]
 
     def to_doc(self) -> dict[str, Any]:
@@ -218,7 +223,7 @@ def run_checks(
         day = p.first.msg.day
         if not in_range(day):
             continue
-        if p.bill is None and not p.internal:
+        if p.bill is None:
             on_register = p.ref in row_refs
             if on_register:
                 severity = "review"  # a register line backs it; only the request is missing
@@ -347,7 +352,7 @@ def run_checks(
                              "the chat (paid in one sum or outside the chat?)",
                              row_ids=[r.id for r in group]))
         for p in payments:
-            if p.ref in linked_refs or not in_range(p.first.msg.day) or p.internal:
+            if p.ref in linked_refs or not in_range(p.first.msg.day):
                 continue
             out.append(Check("high" if p.amount >= 300_000 else "medium", "paid_no_row",
                              p.first.msg.day, p.posted_by, p.amount,

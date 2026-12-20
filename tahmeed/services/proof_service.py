@@ -61,6 +61,7 @@ async def get_analysis(
     if sheet:
         params["sheet_from"] = params["sheet_to"] = _iso(sheet)
     if unsaved:
+        remember_drafts(unsaved)
         body = {"range_from": key[0], "range_to": key[1], "report_id": report_id,
                 "sheet_from": params.get("sheet_from"), "sheet_to": params.get("sheet_to"), "unsaved": unsaved}
         result = await api_client.request("POST", "v1/proof/analysis", json=body)
@@ -68,6 +69,24 @@ async def get_analysis(
         result = await api_client.request("GET", "v1/proof/analysis", params=params)
     _cache[key] = (time.monotonic(), result)
     return result
+
+
+# This PC's unsaved register rows last sent with an analysis (client_row_id → row):
+# a link or unlink on them carries them, so the server knows their amounts.
+_drafts: dict[str, dict[str, Any]] = {}
+
+
+def remember_drafts(rows: list[dict[str, Any]]) -> None:
+    for r in rows:
+        if r.get("client_row_id"):
+            _drafts[str(r["client_row_id"])] = r
+
+
+def drafts_for(*id_lists: list[str] | None) -> list[dict[str, Any]]:
+    """The draft rows to send with a link or unlink: all known, when any id is a draft."""
+    if any(str(i).startswith("unsaved:") for ids in id_lists for i in ids or []):
+        return list(_drafts.values())
+    return []
 
 
 async def list_batches(day_from: date | str, day_to: date | str) -> list[dict[str, Any]]:
@@ -112,11 +131,23 @@ async def list_reports(day_from: date | str, day_to: date | str) -> list[dict[st
     return list((payload or {}).get("items") or [])
 
 
-async def create_report(upload_id: str, day_from: date | str, day_to: date | str) -> dict[str, Any]:
+async def preview_report(upload_id: str, day_from: date | str, day_to: date | str) -> dict[str, Any]:
+    """Read an uploaded report Excel without keeping it: summary and the
+    problem lines (no date / no description) to fix or skip first."""
+    return await api_client.request(
+        "POST", "v1/proof/reports/preview",
+        json={"upload_id": upload_id, "range_from": _iso(day_from), "range_to": _iso(day_to)},
+        timeout=300.0,
+    )
+
+
+async def create_report(upload_id: str, day_from: date | str, day_to: date | str, *,
+                        fixes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     result = await api_client.request(
         "POST",
         "v1/proof/reports",
-        json={"upload_id": upload_id, "range_from": _iso(day_from), "range_to": _iso(day_to)},
+        json={"upload_id": upload_id, "range_from": _iso(day_from), "range_to": _iso(day_to),
+              "fixes": list(fixes or [])},
         timeout=300.0,
     )
     invalidate(day_from, day_to)
@@ -175,6 +206,50 @@ def _changed(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+# ── paid sheets: the Excel (or pasted list) a payment paid ─────────────────
+
+
+def _sheet_source(*, path: str | None = None, text: str | None = None) -> dict[str, Any]:
+    import base64
+    from pathlib import Path
+
+    if path:
+        p = Path(path)
+        return {"name": p.name, "content_b64": base64.b64encode(p.read_bytes()).decode("ascii")}
+    return {"name": "Pasted list", "text": text or ""}
+
+
+async def read_paid_sheet(*, path: str | None = None, text: str | None = None) -> list[dict[str, Any]]:
+    """The blocks the server reads from an Excel or pasted lines (not kept)."""
+    result = await api_client.request("POST", "v1/proof/paid-sheets/read",
+                                      json=_sheet_source(path=path, text=text), timeout=120.0)
+    return list((result or {}).get("blocks") or [])
+
+
+async def create_paid_sheet(
+    day_from: date | str, day_to: date | str, *, path: str | None = None, text: str | None = None,
+    blocks: list[dict[str, Any]] | None = None, payment_refs: list[str] | None = None,
+    message_id: str | None = None, name: str | None = None,
+) -> dict[str, Any]:
+    body = {**_sheet_source(path=path, text=text), "range_from": _iso(day_from), "range_to": _iso(day_to),
+            "payment_refs": list(payment_refs or []), "message_id": message_id}
+    if name:
+        body["name"] = name
+    if blocks is not None:
+        body["blocks"] = blocks
+    return _changed(await api_client.request("POST", "v1/proof/paid-sheets", json=body, timeout=300.0))
+
+
+async def list_paid_sheets(day_from: date | str, day_to: date | str) -> list[dict[str, Any]]:
+    payload = await api_client.request(
+        "GET", "v1/proof/paid-sheets", params={"from": _iso(day_from), "to": _iso(day_to)})
+    return list((payload or {}).get("items") or [])
+
+
+async def delete_paid_sheet(sheet_id: str) -> dict[str, Any]:
+    return _changed(await api_client.request("DELETE", f"v1/proof/paid-sheets/{sheet_id}", timeout=300.0))
+
+
 async def create_link(
     transaction_ids: list[str],
     payment_refs: list[str],
@@ -186,13 +261,19 @@ async def create_link(
     return _changed(await api_client.request("POST", "v1/proof/links", json={
         "transaction_ids": transaction_ids, "payment_refs": payment_refs,
         "diff_reason": diff_reason, "note": note, "accepted": accepted,
+        "unsaved": drafts_for(transaction_ids),
     }))
 
 
-async def unlink(link_id: str, transaction_ids: list[str], payment_refs: list[str], reason: str) -> dict[str, Any]:
+async def unlink(link_id: str, transaction_ids: list[str], payment_refs: list[str], reason: str, *,
+                 keep_ids: list[str] | None = None, keep_refs: list[str] | None = None) -> dict[str, Any]:
+    """Unlink ``transaction_ids`` x ``payment_refs``. ``keep_ids`` x ``keep_refs``:
+    the rest of the group, which stays linked (both empty: the whole group goes)."""
     return _changed(await api_client.request("POST", "v1/proof/unlink", json={
         "link_id": link_id, "transaction_ids": transaction_ids,
         "payment_refs": payment_refs, "reason": reason,
+        "keep_ids": list(keep_ids or []), "keep_refs": list(keep_refs or []),
+        "unsaved": drafts_for(transaction_ids, keep_ids),
     }))
 
 
@@ -280,7 +361,12 @@ __all__ = [
     "search",
     "MAX_RANGE_DAYS",
     "candidates",
+    "preview_report",
     "create_link",
+    "create_paid_sheet",
+    "delete_paid_sheet",
+    "list_paid_sheets",
+    "read_paid_sheet",
     "history",
     "reopen",
     "set_status",

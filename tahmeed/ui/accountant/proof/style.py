@@ -86,7 +86,7 @@ DOT = {
     "outside": "#9CA3AF",
     "manual": GREEN,
 }
-PAY_TONE = {"linked": "green", "not_linked": "red", "internal": "grey", "not_ours": "grey"}
+PAY_TONE = {"linked": "green", "not_linked": "red", "not_ours": "grey"}
 
 
 

@@ -32,15 +32,25 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from .audit_ops import record_operation_event
-from .chat_evidence import manual, money_in
+from .chat_evidence import manual, money_in, paid_sheet
 from .chat_evidence import search as proof_search
 from .chat_evidence.pack import PackInput, build_pdf, fmt_range, thumbnail
-from .chat_evidence.analysis import analyse, analyse_rows, register_day
+from .chat_evidence.analysis import PAID_SHEETS, analyse, analyse_rows, load_paid_sheets, register_day
 from .chat_evidence.linker import QUOTE_SIMILARITY, _ratio
+from .chat_evidence.payment_parsers import extract_payments
 from .chat_evidence.register_match import _words
 from .chat_evidence.textnorm import squash
 from .chat_evidence.ingest import IngestError, build_batch, check_range
-from .chat_evidence.report import ReportError, parse_report, report_money_in, report_rows, summarise
+from .chat_evidence.report import (
+    READER_VERSION,
+    ReportError,
+    apply_fixes,
+    parse_report,
+    report_money_in,
+    report_rows,
+    sheet_days,
+    summarise,
+)
 from .chat_evidence.scan_jobs import scan_progress, scanner_status, start_background_scan
 from .chat_evidence.store import STORE_DIR, ensure_indexes, save_batch, write_blob
 from .chunked_upload_ops import ChunkedUploadError, discard_sessions, read_completed_uploads
@@ -179,10 +189,19 @@ async def list_proof_batches(
 # ------------------------------------------------------------ report Excel
 
 
+class ReportFix(BaseModel):
+    """The desk's choice on a problem line of a report (no date / no description)."""
+    line: int
+    skip: bool = False
+    description: str = Field(default="", max_length=500)
+    day: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
 class ProofReportCreate(BaseModel):
     upload_id: str
     range_from: str
     range_to: str
+    fixes: list[ReportFix] = Field(default_factory=list, max_length=5000)
 
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -199,11 +218,49 @@ def _range(range_from: str, range_to: str) -> tuple[date, date]:
 
 def _report_sheets(report: dict[str, Any], sheet_from: str | None, sheet_to: str | None,
                    range_from: str, range_to: str) -> tuple[date, date]:
-    """Reconciled days of a report analysis: the report decides (the days it
-    was kept for), unless the caller names them; else the chat range."""
-    lo = sheet_from or report.get("range_from") or range_from
-    hi = sheet_to or (sheet_from if sheet_from else report.get("range_to")) or range_to
-    return _range(lo, hi)
+    """Reconciled days of a report analysis: every line of the report,
+    whatever its date, unless the caller names the days."""
+    if sheet_from:
+        return _range(sheet_from, sheet_to or sheet_from)
+    days = sorted(set(sheet_days(report.get("rows") or []).values()))
+    if days:
+        return date.fromisoformat(days[0]), date.fromisoformat(days[-1])
+    return _range(report.get("range_from") or range_from, report.get("range_to") or range_to)
+
+
+async def _read_report(content: bytes, filename: str, fixes: list[dict[str, Any]]) -> Any:
+    try:
+        parsed = await asyncio.to_thread(parse_report, content, filename)
+    except ReportError as exc:
+        raise ApiError(422, exc.code, str(exc)) from None
+    return apply_fixes(parsed, fixes)
+
+
+def _report_in_range(summary: dict[str, Any], range_from: str, range_to: str) -> None:
+    if not summary["rows_in_range"]:
+        raise ApiError(
+            422, "report_out_of_range",
+            f"The report has no lines between {range_from} and {range_to}"
+            + (f" (it covers {summary['days'][0]} to {summary['days'][-1]})" if summary["days"] else ""),
+        )
+
+
+@proof.post("/reports/preview")
+async def preview_proof_report(body: ProofReportCreate, request: Request, actor: DeskActor) -> dict[str, Any]:
+    """Read an uploaded report without keeping it: its summary and the lines
+    to fix or skip (no date / no description), shown before it is kept."""
+    start, end = _range(body.range_from, body.range_to)
+    base = await resolve_attachments_directory(request.app.state.settings, request.app.state.database.db)
+    try:
+        ((filename, content),) = await asyncio.to_thread(
+            read_completed_uploads, base, [body.upload_id], owner=_owner(actor)
+        )
+    except ChunkedUploadError as exc:
+        raise ApiError(exc.status, exc.code, str(exc)) from None
+    parsed = await _read_report(content, filename, [])
+    summary = summarise(parsed, start, end)
+    _report_in_range(summary, body.range_from, body.range_to)
+    return json_safe({"filename": filename, "summary": summary, "problems": parsed.problems})
 
 
 @proof.post("/reports", status_code=status.HTTP_201_CREATED)
@@ -221,17 +278,10 @@ async def post_proof_report(
         )
     except ChunkedUploadError as exc:
         raise ApiError(exc.status, exc.code, str(exc)) from None
-    try:
-        parsed = await asyncio.to_thread(parse_report, content, filename)
-    except ReportError as exc:
-        raise ApiError(422, exc.code, str(exc)) from None
+    fixes = [f.model_dump() for f in body.fixes]
+    parsed = await _read_report(content, filename, fixes)
     summary = summarise(parsed, start, end)
-    if not summary["rows_in_range"]:
-        raise ApiError(
-            422, "report_out_of_range",
-            f"The report has no lines between {body.range_from} and {body.range_to}"
-            + (f" (it covers {summary['days'][0]} to {summary['days'][-1]})" if summary["days"] else ""),
-        )
+    _report_in_range(summary, body.range_from, body.range_to)
     sha = hashlib.sha256(content).hexdigest()
     safe = _SAFE_NAME.sub("_", filename).strip("._")[:80] or "report.xlsx"
     rel = f"{STORE_DIR}/reports/{sha[:2]}/{sha}_{safe}"
@@ -249,6 +299,8 @@ async def post_proof_report(
         "uploaded_by_name": actor.get("full_name") or actor.get("username") or "",
         "summary": summary,
         "rows": parsed.rows,
+        "fixes": fixes,
+        "reader": READER_VERSION,
     }
     await db.proof_reports.insert_one(doc)
     await asyncio.to_thread(discard_sessions, base, [body.upload_id], owner=_owner(actor))
@@ -304,7 +356,7 @@ async def get_proof_analysis(
     """
     del actor
     return await _analysis(request.app.state.database.db, range_from, range_to, report_id,
-                           sheet_from, sheet_to)
+                           sheet_from, sheet_to, settings=request.app.state.settings)
 
 
 class ProofUnsavedRow(BaseModel):
@@ -335,18 +387,41 @@ async def post_proof_analysis(body: ProofAnalysisQuery, request: Request, actor:
     del actor
     return await _analysis(request.app.state.database.db, body.range_from, body.range_to, body.report_id,
                            body.sheet_from, body.sheet_to,
-                           unsaved=[u.model_dump() for u in body.unsaved] if not body.report_id else None)
+                           unsaved=[u.model_dump() for u in body.unsaved] if not body.report_id else None,
+                           settings=request.app.state.settings)
+
+
+async def _load_report(db: Any, report_id: str, settings: Any = None) -> dict[str, Any]:
+    """A kept report; one read by an older reader is read again from its kept
+    file (a line without a date used to be dropped)."""
+    report = await db.proof_reports.find_one({"_id": report_id})
+    if report is None:
+        raise ApiError(404, "not_found", "No such report")
+    if report.get("reader", 1) >= READER_VERSION or not report.get("path") or settings is None:
+        return report
+    try:
+        base = (await resolve_attachments_directory(settings, db)).resolve()
+        path = (base / report["path"]).resolve()
+        if base not in path.parents or not path.is_file():
+            return report
+        content = await asyncio.to_thread(path.read_bytes)
+        parsed = apply_fixes(await asyncio.to_thread(parse_report, content, report.get("filename") or ""),
+                             report.get("fixes") or [])
+    except (OSError, ReportError):
+        return report
+    start, end = _range(report["range_from"], report["range_to"])
+    update = {"rows": parsed.rows, "summary": summarise(parsed, start, end), "reader": READER_VERSION}
+    await db.proof_reports.update_one({"_id": report_id}, {"$set": update})
+    return {**report, **update}
 
 
 async def _analysis(db: Any, range_from: str, range_to: str, report_id: str | None,
                     sheet_from: str | None, sheet_to: str | None, *,
-                    unsaved: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                    unsaved: list[dict[str, Any]] | None = None, settings: Any = None) -> dict[str, Any]:
     _range(range_from, range_to)
     rows = money = None
     if report_id:
-        report = await db.proof_reports.find_one({"_id": report_id})
-        if report is None:
-            raise ApiError(404, "not_found", "No such report")
+        report = await _load_report(db, report_id, settings)
         s_start, s_end = _report_sheets(report, sheet_from, sheet_to, range_from, range_to)
         rows = report_rows(report, s_start, s_end)
         money = report_money_in(report, s_start, s_end)
@@ -359,6 +434,159 @@ async def _analysis(db: Any, range_from: str, range_to: str, report_id: str | No
     if report_id:
         result["report_id"] = report_id
     return json_safe(result)
+
+
+# ------------------------------------------------------------ paid sheets
+
+PAID_SHEET_MAX_BYTES = 4 * 1024 * 1024
+
+
+class PaidSheetLineIn(BaseModel):
+    truck: str = Field(min_length=1, max_length=40)
+    label: str = Field(default="", max_length=60)
+    amount: float | None = None
+
+
+class PaidSheetBlockIn(BaseModel):
+    title: str = Field(default="", max_length=200)
+    phone: str | None = Field(default=None, max_length=30)
+    total: float | None = None
+    unit: float | None = None
+    lines: list[PaidSheetLineIn] = Field(min_length=1, max_length=2000)
+
+
+class PaidSheetRead(BaseModel):
+    name: str = Field(default="", max_length=200)
+    content_b64: str | None = Field(default=None, max_length=PAID_SHEET_MAX_BYTES * 4 // 3 + 8)
+    text: str | None = Field(default=None, max_length=200_000)
+
+
+class PaidSheetCreate(PaidSheetRead):
+    blocks: list[PaidSheetBlockIn] | None = Field(default=None, max_length=200)  # edited by hand
+    range_from: str
+    range_to: str
+    payment_refs: list[str] = Field(default_factory=list, max_length=50)  # chosen in the drawer
+    message_id: str | None = Field(default=None, max_length=64)
+
+
+def _read_sheet(body: PaidSheetRead) -> tuple[list[Any], bytes | None]:
+    import base64
+
+    if body.content_b64:
+        try:
+            content = base64.b64decode(body.content_b64, validate=True)
+        except ValueError:
+            raise ApiError(422, "bad_file", "The file could not be read") from None
+        if len(content) > PAID_SHEET_MAX_BYTES:
+            raise ApiError(413, "too_large", "A paid sheet may be at most 4 MB")
+        try:
+            return paid_sheet.parse_excel(content, body.name), content
+        except paid_sheet.SheetError as exc:
+            raise ApiError(422, "bad_file", str(exc)) from None
+    if body.text and body.text.strip():
+        return paid_sheet.parse_text(body.text), None
+    raise ApiError(422, "empty", "Choose an Excel file or paste the lines")
+
+
+@proof.post("/paid-sheets/read")
+async def read_paid_sheet(body: PaidSheetRead, actor: DeskActor) -> dict[str, Any]:
+    """Read an Excel or pasted lines into blocks (nothing is kept): the
+    dialog shows them to be checked or corrected before saving."""
+    del actor
+    blocks, _content = await asyncio.to_thread(_read_sheet, body)
+    return {"blocks": [b.to_doc() for b in blocks]}
+
+
+@proof.post("/paid-sheets", status_code=status.HTTP_201_CREATED)
+async def create_paid_sheet(body: PaidSheetCreate, request: Request, actor: DeskActor) -> dict[str, Any]:
+    """Keep the sheet a payment (or several) paid: its blocks are tied to
+    the confirmations and its lines to the register rows by the analysis."""
+    settings = request.app.state.settings
+    db = request.app.state.database.db
+    start, end = _range(body.range_from, body.range_to)
+    content: bytes | None = None
+    if body.blocks is not None:
+        blocks = [paid_sheet.block_from_doc(b.model_dump()) for b in body.blocks]
+        if body.content_b64:
+            _parsed, content = await asyncio.to_thread(_read_sheet, body)
+    else:
+        blocks, content = await asyncio.to_thread(_read_sheet, body)
+    blocks = [b for b in blocks if b.lines]
+    if not blocks:
+        raise ApiError(422, "no_lines", "No truck lines were found in it")
+    doc: dict[str, Any] = {
+        "_id": uuid.uuid4().hex,
+        "name": (body.name or "").strip() or ("Pasted list" if content is None else "Paid sheet.xlsx"),
+        "source": "excel" if content is not None else ("edited" if body.blocks is not None else "paste"),
+        "blocks": [b.to_doc() for b in blocks],
+        "day_from": start.isoformat(),
+        "day_to": end.isoformat(),
+        "payment_refs": list(dict.fromkeys(body.payment_refs)),
+        "message_id": body.message_id,
+        "text": body.text if content is None else None,
+        "deleted_at": None,
+        **manual.actor_fields(actor),
+    }
+    if content is not None:
+        base = await resolve_attachments_directory(settings, db)
+        sha = hashlib.sha256(content).hexdigest()
+        safe = _SAFE_NAME.sub("_", doc["name"]).strip("._")[:80] or "sheet.xlsx"
+        rel = f"{STORE_DIR}/paid_sheets/{sha[:2]}/{sha}_{safe}"
+        await asyncio.to_thread(write_blob, base, rel, content)
+        doc.update(sha256=sha, path=rel)
+    await ensure_indexes(db)
+    await db[PAID_SHEETS].insert_one(doc)
+    info = await _refresh_days(db, start.isoformat(), end.isoformat(), actor)
+    await record_operation_event(
+        db, actor=actor, action="proof.paid_sheet", request=request, entity_type="proof_paid_sheet",
+        entity_ids=[doc["_id"]],
+        details={"name": doc["name"], "source": doc["source"], "blocks": len(blocks),
+                 "lines": sum(len(b.lines) for b in blocks), "range_from": doc["day_from"],
+                 "range_to": doc["day_to"], "payment_refs": doc["payment_refs"]},
+    )
+    return json_safe({"sheet": doc, **info})
+
+
+async def _refresh_days(db: Any, lo: str, hi: str, actor: dict[str, Any]) -> dict[str, Any]:
+    """Rebuild the register's proof cache of the days a sheet touches."""
+    async def nothing(_session: Any) -> None:
+        return None
+
+    try:
+        return await _rebuild(db, [lo, hi], manual.Overlay(), nothing, actor)
+    except manual.ProofActionError as exc:
+        raise _action_error(exc) from None
+
+
+@proof.get("/paid-sheets")
+async def list_paid_sheets(
+    request: Request,
+    actor: DeskActor,
+    range_from: Annotated[str, Query(alias="from")],
+    range_to: Annotated[str, Query(alias="to")],
+) -> dict[str, Any]:
+    del actor
+    db = request.app.state.database.db
+    _range(range_from, range_to)
+    return {"items": [json_safe(d) for d in await load_paid_sheets(db, range_from, range_to)]}
+
+
+@proof.delete("/paid-sheets/{sheet_id}")
+async def delete_paid_sheet(sheet_id: str, request: Request, actor: DeskActor) -> dict[str, Any]:
+    """Remove a paid sheet (kept, marked removed): its links go with it."""
+    db = request.app.state.database.db
+    doc = await db[PAID_SHEETS].find_one({"_id": sheet_id, "deleted_at": None})
+    if doc is None:
+        raise ApiError(404, "not_found", "No such paid sheet")
+    await db[PAID_SHEETS].update_one({"_id": sheet_id}, {"$set": {
+        "deleted_at": datetime.now(timezone.utc), "deleted_by": _owner(actor),
+        "deleted_by_name": actor.get("full_name") or actor.get("username") or ""}})
+    info = await _refresh_days(db, doc["day_from"], doc["day_to"], actor)
+    await record_operation_event(
+        db, actor=actor, action="proof.paid_sheet_remove", request=request,
+        entity_type="proof_paid_sheet", entity_ids=[sheet_id], details={"name": doc.get("name")},
+    )
+    return json_safe({"removed": sheet_id, **info})
 
 
 # ------------------------------------------------------------ context view
@@ -410,6 +638,16 @@ def _file_doc(doc: dict[str, Any]) -> dict[str, Any]:
 QUOTE_LOOKBACK = timedelta(days=10)
 
 
+_IMG = (".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif")
+MEDIA_QUOTES: dict[str, tuple[str, ...]] = {
+    # quoted placeholder -> file endings it can be ("" = any file)
+    "image": _IMG, "photo": _IMG, "picture": _IMG, "picha": _IMG,
+    "video": (".mp4", ".3gp", ".mov"), "gif": (".gif", ".mp4"),
+    "sticker": (".webp",), "audio": (".opus", ".mp3", ".m4a", ".aac", ".ogg"),
+    "voice message": (".opus", ".ogg"), "document": ("",), "file": ("",),
+}
+
+
 def _quote_target(m: dict[str, Any], cands: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The earlier message ``m`` replies to: same sender, its caption ≈ the quote."""
     q = m.get("quote") or {}
@@ -417,6 +655,9 @@ def _quote_target(m: dict[str, Any], cands: list[dict[str, Any]]) -> dict[str, A
     if ts is None:
         return None
     body = squash(q.get("body") or "").lower()
+    media = MEDIA_QUOTES.get(body)
+    if media is not None:
+        body = ""  # WhatsApp quotes a caption-less file by its kind: "Image", "Video"…
     best, best_score = None, 0.0
     for c in cands:
         if not (ts - QUOTE_LOOKBACK <= c["ts"] <= ts) or c["_id"] == m["_id"]:  # same minute is fine
@@ -427,8 +668,11 @@ def _quote_target(m: dict[str, Any], cands: list[dict[str, Any]]) -> dict[str, A
             if s > best_score or c["ts"] > best["ts"]:
                 best, best_score = c, s
             continue
-        if not body:  # a file sent without a caption: the latest one before
-            if c.get("files") and not caption and (best is None or c["ts"] > best["ts"]):
+        if not body:  # a file sent without a caption: the latest one before (of that kind)
+            files = c.get("files") or []
+            if media and not any(str(f).lower().endswith(media) for f in files):
+                continue
+            if files and not caption and (best is None or c["ts"] > best["ts"]):
                 best = c
             continue
         if len(body) >= 12 and caption.startswith(body):
@@ -520,6 +764,15 @@ async def _messages_with_evidence(db: Any, msgs: list[dict[str, Any]]) -> list[d
     for m in msgs:
         mid = str(m["_id"])
         quote = m.get("quote")
+        pays_here = pays.get(mid, [])
+        if len(pays_here) > 1:
+            # Where each confirmation sits in the text, so several in one
+            # message are shown one by one.
+            spans = {p.ref: (p.start, p.end) for p in extract_payments(m.get("body") or "")}
+            pays_here = sorted(
+                ({**p, "start": spans.get(p["ref"], (None, None))[0], "end": spans.get(p["ref"], (None, None))[1]}
+                 for p in pays_here),
+                key=lambda p: (p["start"] is None, p["start"] or 0))
         if quote and mid in quoted:  # a reply to a file: the file it answers
             quote = {**quote, **quoted[mid]}
         out.append({
@@ -528,7 +781,7 @@ async def _messages_with_evidence(db: Any, msgs: list[dict[str, Any]]) -> list[d
             "kind": m.get("kind"), "edited": bool(m.get("edited")),
             "deleted": bool(m.get("deleted")), "media_omitted": bool(m.get("media_omitted")),
             "file_names": m.get("files") or [], "files": files.get(mid, []),
-            "payments": pays.get(mid, []), "bill": bills.get(mid),
+            "payments": pays_here, "bill": bills.get(mid),
         })
     return out
 
@@ -717,6 +970,8 @@ class ProofLinkCreate(BaseModel):
     diff_reason: str | None = None
     note: str = Field(default="", max_length=500)
     accepted: bool = False  # accepting a suggested (weak) link as it is
+    # This PC's unsaved register rows: a link may hold them (``unsaved:<id>``).
+    unsaved: list[ProofUnsavedRow] = Field(default_factory=list, max_length=5000)
 
 
 @proof.post("/links", status_code=status.HTTP_201_CREATED)
@@ -728,7 +983,8 @@ async def create_proof_link(body: ProofLinkCreate, request: Request, actor: Desk
     refs = list(dict.fromkeys(body.payment_refs))
     try:
         await manual.ensure_indexes(db)
-        txs = await manual.load_transactions(db, tx_ids)
+        drafts = _drafts(body)
+        txs = await manual.load_transactions(db, tx_ids, unsaved=drafts)
         if any(float(t.get("amount") or 0) >= 0 for t in txs):
             # Money in (deposit / refund / deduct) is never a chat payment.
             raise manual.ProofActionError(
@@ -736,7 +992,8 @@ async def create_proof_link(body: ProofLinkCreate, request: Request, actor: Desk
         pays = await manual.load_payments(db, refs)
         old = await _active_manual(db, tx_ids, refs)
         old_tx_ids = sorted({t for d in old for t in d["transaction_ids"]} - set(tx_ids))
-        old_txs = await manual.load_transactions(db, old_tx_ids) if old_tx_ids else []
+        old_txs = await manual.load_transactions(db, old_tx_ids, unsaved=drafts, strict=False) \
+            if old_tx_ids else []
         holders = [h for h in await manual.frozen_holders(db, refs) if str(h["_id"]) not in tx_ids]
         guarded = txs + old_txs + holders
         manual.check_frozen(guarded, await manual.active_reopens(db, [str(t["_id"]) for t in guarded]))
@@ -789,6 +1046,28 @@ class ProofUnlink(BaseModel):
     transaction_ids: list[str] = Field(min_length=1, max_length=200)
     payment_refs: list[str] = Field(default_factory=list, max_length=50)
     reason: str = Field(min_length=1, max_length=500)
+    # Take only part of a group out: the rest stays linked (a manual link of
+    # keep_ids x keep_refs). Both empty: the whole group is unlinked.
+    keep_ids: list[str] = Field(default_factory=list, max_length=200)
+    keep_refs: list[str] = Field(default_factory=list, max_length=50)
+    unsaved: list[ProofUnsavedRow] = Field(default_factory=list, max_length=5000)
+
+
+def _drafts(body: Any) -> dict[str, dict[str, Any]]:
+    return {u.client_row_id: u.model_dump() for u in body.unsaved}
+
+
+def _link_doc(txs: list[dict[str, Any]], pays: list[dict[str, Any]], tx_ids: list[str], refs: list[str],
+              actor: dict[str, Any], *, note: str = "", replaces: list[Any] = ()) -> dict[str, Any]:
+    rows_total = round(sum(-float(t.get("amount") or 0) for t in txs), 2)
+    paid_total = round(sum(float(p.get("amount") or 0) for p in pays), 2)
+    return {
+        "_id": ObjectId(), "kind": "manual", "status": "active",
+        "transaction_ids": tx_ids, "payment_refs": refs,
+        "rows_total": rows_total, "paid_total": paid_total, "difference": round(paid_total - rows_total, 2),
+        "diff_reason": None, "note": note, "accepted": False, "replaces": list(replaces),
+        **manual.actor_fields(actor),
+    }
 
 
 @proof.post("/unlink")
@@ -802,13 +1081,27 @@ async def unlink_proof(body: ProofUnlink, request: Request, actor: DeskActor) ->
         await manual.ensure_indexes(db)
         if not refs:
             raise manual.ProofActionError(422, "nothing_to_unlink", "This row has no payment to unlink")
-        txs = await manual.load_transactions(db, tx_ids)
+        drafts = _drafts(body)
+        txs = await manual.load_transactions(db, tx_ids, unsaved=drafts, strict=False)
         pays = await manual.load_payments(db, refs)
         manual.check_frozen(txs, await manual.active_reopens(db, tx_ids))
         man = None
         if ObjectId.is_valid(body.link_id):
             man = await db[manual.LINKS].find_one(
                 {"_id": ObjectId(body.link_id), "status": "active", "kind": "manual"})
+        keep_ids = list(dict.fromkeys(body.keep_ids))
+        keep_refs = list(dict.fromkeys(body.keep_refs))
+        keep = None
+        if keep_ids and keep_refs:
+            keep_txs = await manual.load_transactions(db, keep_ids, unsaved=drafts, strict=False)
+            if any(float(t.get("amount") or 0) >= 0 and not t.get("unsaved") for t in keep_txs):
+                raise manual.ProofActionError(
+                    422, "not_a_payment", "Only payment lines (money out) can stay linked to chat payments")
+            manual.check_frozen(keep_txs, await manual.active_reopens(db, keep_ids))
+            others = [d for d in await _active_manual(db, keep_ids, keep_refs) if not man or d["_id"] != man["_id"]]
+            keep = _link_doc(keep_txs, await manual.load_payments(db, keep_refs), keep_ids, keep_refs, actor,
+                             note=f"rest of the group after: {body.reason.strip()}"[:500],
+                             replaces=[d["_id"] for d in others] + ([man["_id"]] if man else []))
         reject = {
             "_id": ObjectId(), "kind": "reject", "status": "active",
             "transaction_ids": tx_ids, "payment_refs": refs, "link_id": body.link_id,
@@ -817,15 +1110,19 @@ async def unlink_proof(body: ProofUnlink, request: Request, actor: DeskActor) ->
         sheets = [_tx_sheet(t) for t in txs]
         days = [p["day"] for p in pays if p.get("day")]
         if man is not None:
-            more = await manual.load_transactions(db, [t for t in man["transaction_ids"] if t not in tx_ids])
+            more = await manual.load_transactions(db, [t for t in man["transaction_ids"] if t not in tx_ids],
+                                                  unsaved=drafts, strict=False)
             sheets += [_tx_sheet(t) for t in more]
-        overlay = manual.Overlay(add=[reject], drop={man["_id"]} if man else set())
+        dropped = set(keep["replaces"]) if keep else ({man["_id"]} if man else set())
+        overlay = manual.Overlay(add=[reject] + ([keep] if keep else []), drop=dropped)
 
         async def writes(session: Any) -> None:
             await db[manual.LINKS].insert_one(reject, session=session)
-            if man is not None:
-                await db[manual.LINKS].update_one(
-                    {"_id": man["_id"]},
+            if keep is not None:
+                await db[manual.LINKS].insert_one(keep, session=session)
+            if dropped:
+                await db[manual.LINKS].update_many(
+                    {"_id": {"$in": list(dropped)}},
                     {"$set": manual.supersede_set(reject["_id"], body.reason.strip(), actor)},
                     session=session,
                 )
@@ -837,15 +1134,18 @@ async def unlink_proof(body: ProofUnlink, request: Request, actor: DeskActor) ->
         db, actor=actor, action="proof.unlink", request=request, entity_type="proof_link",
         entity_ids=[str(reject["_id"])],
         details={"link_id": body.link_id, "manual": man is not None, "transaction_ids": tx_ids,
-                 "payment_refs": refs, "reason": body.reason.strip()},
+                 "payment_refs": refs, "reason": body.reason.strip(),
+                 "kept": {"transaction_ids": keep["transaction_ids"], "payment_refs": keep["payment_refs"],
+                          "link_id": str(keep["_id"])} if keep else None},
     )
-    return json_safe({"reject": reject, "superseded": str(man["_id"]) if man else None, **info})
+    return json_safe({"reject": reject, "superseded": str(man["_id"]) if man else None,
+                      "kept": keep, **info})
 
 
 class ProofStatusSet(BaseModel):
     target: Literal["row", "payment"]
     ids: list[str] = Field(min_length=1, max_length=200)
-    status: Literal["outside", "internal", "not_ours", "deposit", "refund", "deduct", "clear"]
+    status: Literal["outside", "not_ours", "deposit", "refund", "deduct", "clear"]
     note: str = Field(default="", max_length=500)
     file_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
@@ -853,12 +1153,12 @@ class ProofStatusSet(BaseModel):
 @proof.post("/statuses")
 async def set_proof_status(body: ProofStatusSet, request: Request, actor: DeskActor) -> dict[str, Any]:
     """Row *paid outside group* (note + optional file); money-in row
-    *deposit*, *refund* or *deduct*; payment *internal transfer* or *not
-    ours*; ``clear`` ends a status. History is kept."""
+    *deposit*, *refund* or *deduct*; payment *not ours*; ``clear`` ends a
+    status. History is kept."""
     db = request.app.state.database.db
     ids = list(dict.fromkeys(body.ids))
     allowed = {"row": {"outside", "clear", *money_in.KINDS},
-               "payment": {"internal", "not_ours", "clear"}}[body.target]
+               "payment": {"not_ours", "clear"}}[body.target]
     try:
         await manual.ensure_indexes(db)
         if body.status not in allowed:
@@ -1031,9 +1331,7 @@ async def payment_candidates(
         s_lo, s_hi = a.isoformat(), b.isoformat()
     rows = None
     if report_id:
-        report = await db.proof_reports.find_one({"_id": report_id})
-        if report is None:
-            raise ApiError(404, "not_found", "No such report")
+        report = await _load_report(db, report_id, request.app.state.settings)
         a, b = _report_sheets(report, sheet_from, sheet_to, s_lo, s_hi)
         s_lo, s_hi = a.isoformat(), b.isoformat()
         rows = report_rows(report, a, b)
@@ -1072,17 +1370,32 @@ async def payment_candidates(
         score += {0: 20, 1: 10}.get(gap, 0)
         if gap <= 1 and score:
             why.append("date")
-        out.append({**{k: r.get(k) for k in ("id", "day", "serial", "truck", "description", "amount", "status",
-                                               "status_label", "link_id", "payment_refs", "verified",
-                                               "approver")},
+        out.append({**{k: r.get(k) for k in ("id", "day", "sheet", "serial", "truck", "description", "amount",
+                                               "payee", "status", "status_label", "link_id", "payment_refs",
+                                               "verified", "approver")},
                     "score": min(99, score), "reasons": why})
     out.sort(key=lambda r: (-r["score"], r["day"], r["description"]))
+    body = (msg or {}).get("body") or ""
+    found = extract_payments(body)
+    if len(found) > 1:
+        # Several confirmations in the message: only this payment's own text.
+        starts = sorted(p.start for p in found)
+        mine = next((p for p in found if p.ref == ref), None)
+        if mine is not None:
+            nxt = next((s for s in starts if s > mine.start), len(body))
+            body = body[mine.start:nxt].strip()
     return json_safe({
         "payment": pay or {"ref": ref, "amount": amount, "day": pay_doc["day"], "payee": pay_doc.get("payee")},
-        "message": (msg or {}).get("body") or "",
+        "message": body,
         "files": files,
         "bill": bill,
         "rows": out,
+        # Every link these rows sit in, whole: moving one row out of a group
+        # must keep the others (they may be dated outside this window).
+        "links": {lk["id"]: {"row_ids": list(lk.get("row_ids") or []),
+                             "payment_refs": list(lk.get("payment_refs") or []), "kind": lk.get("kind")}
+                  for lk in result.get("links") or []
+                  if lk["id"] in {r.get("link_id") for r in out if r.get("link_id")}},
         "range_from": lo,
         "range_to": hi,
     })
@@ -1249,9 +1562,7 @@ async def proof_pack(
     _range(range_from, range_to)
     rows = money = None
     if report_id:
-        report = await db.proof_reports.find_one({"_id": report_id})
-        if report is None:
-            raise ApiError(404, "not_found", "No such report")
+        report = await _load_report(db, report_id, request.app.state.settings)
         start, end = _report_sheets(report, sheet_from, sheet_to, range_from, range_to)
         rows = report_rows(report, start, end)
         money = report_money_in(report, start, end)

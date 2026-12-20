@@ -93,6 +93,9 @@ async def create_chat_evidence_indexes(db: Any) -> None:
             IndexModel([("trucks", ASCENDING)], name="trucks"),
         ]
     )
+    await db.chat_paid_sheets.create_indexes(
+        [IndexModel([("day_from", ASCENDING), ("day_to", ASCENDING)], name="days")]
+    )
     await db.chat_raw_exports.create_indexes(
         [IndexModel([("s3_key", ASCENDING)], name="s3_key")]
     )
@@ -285,6 +288,25 @@ async def save_batch(
     return batch_doc
 
 
+def payment_doc(p: Any, *, day: str, posted_at: datetime, posted_by: str, message_id: Any,
+                in_range: bool, now: datetime) -> dict[str, Any]:
+    """The ``chat_payments`` fields of one parsed confirmation."""
+    row = asdict(p)
+    row.pop("start")
+    row.pop("end")
+    row["txn_time"] = _utc(p.txn_time)
+    row.update(
+        day=day,
+        posted_at=posted_at,
+        posted_by=posted_by,
+        first_message_id=message_id,
+        in_range=in_range,
+        created_at=now,
+        parser_version=PARSER_VERSION,
+    )
+    return row
+
+
 async def _save(
     settings: Settings,
     db: Any,
@@ -411,19 +433,8 @@ async def _save(
             continue
         posted_at = local_to_utc(pm.message.local_dt)
         for p in pm.payments:
-            row = asdict(p)
-            row.pop("start")
-            row.pop("end")
-            row["txn_time"] = _utc(p.txn_time)
-            row.update(
-                day=pm.message.day,
-                posted_at=posted_at,
-                posted_by=pm.message.sender,
-                first_message_id=mid,
-                in_range=pm.in_range,
-                created_at=now,
-                parser_version=PARSER_VERSION,
-            )
+            row = payment_doc(p, day=pm.message.day, posted_at=posted_at, posted_by=pm.message.sender,
+                              message_id=mid, in_range=pm.in_range, now=now)
             pay_ops.append(
                 UpdateOne(
                     {"ref": p.ref},

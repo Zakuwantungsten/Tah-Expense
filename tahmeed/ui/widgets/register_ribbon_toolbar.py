@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Optional
 
 import qtawesome as qta
-from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtCore import Qt, Signal, QSize, QTimer
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QToolButton, QVBoxLayout,
@@ -70,7 +70,12 @@ class RegisterRibbonToolbar(QFrame):
         super().__init__(parent)
         self.setObjectName("registerRibbonToolbar")
         self._dupes_scanning = False
+        self._fitting = False
+        self._labels_on = True
         self.setFixedHeight(86)
+        # Take the width we're given; _fit() hides labels / overflows into More
+        # instead of forcing the window wider (or eliding labels to "D…e").
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         # Transparent so the page-level circuit flows through continuously.
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setAutoFillBackground(False)
@@ -602,66 +607,111 @@ class RegisterRibbonToolbar(QFrame):
 
     # ── overflow / resize ─────────────────────────────────────────────────
 
+    # Overflow levels, applied cumulatively once labels are already hidden:
+    # 1 View · 2 Data · 3 Day · 4 Copy/Clear · 5 Context (Parked/Skipped).
+    _MAX_OVERFLOW = 5
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        # Sidebar open on laptop widths — collapse secondary groups into More.
-        self._apply_narrow(self.width() < 1180)
-        self._position_submit_badge()
+        self._fit()
 
-    def _apply_narrow(self, narrow: bool) -> None:
-        self._narrow = bool(narrow)
-        # Wide: show Day + Data + View groups; narrow: tuck into More.
-        show_day = not narrow
-        show_data = not narrow
-        show_view = not narrow
-        # Copy/Clear stay on Entries when wide; go to More when narrow.
-        self._btn_copy.setVisible(not narrow)
-        self._btn_clear_table.setVisible(not narrow)
+    def _apply_narrow(self, _narrow: bool = False) -> None:
+        """Back-compat entry point: re-fit the ribbon to the current width."""
+        self._fit()
 
-        self._grp_day.setVisible(show_day)
-        self._sep_after_day.setVisible(show_day)
-        self._grp_data.setVisible(show_data)
-        self._sep_after_data.setVisible(show_data)
-        self._grp_view.setVisible(show_view)
-        self._sep_after_view.setVisible(show_view and self._grp_context.isVisible())
+    def _fit(self) -> None:
+        """Pick the richest layout that fits without squeezing labels.
+
+        Order: full (icon + label) → icons only → move groups into More,
+        one at a time. A command is never on the ribbon and in More at once.
+        """
+        if getattr(self, "_fitting", False):
+            return
+        self._fitting = True
+        try:
+            avail = self.contentsRect().width()
+            stages = [(True, 0)] + [
+                (False, lvl) for lvl in range(self._MAX_OVERFLOW + 1)
+            ]
+            for labels, level in stages:
+                self._apply_stage(labels, level)
+                if self._required_width() <= avail:
+                    break
+        finally:
+            self._fitting = False
+        QTimer.singleShot(0, self._position_submit_badge)
+
+    def _required_width(self) -> int:
+        # Drop cached size hints down the tree so hidden/restyled widgets
+        # are measured as they are now, not as at the last layout pass.
+        for w in self.findChildren(QWidget):
+            if w.layout() is not None:
+                w.layout().invalidate()
+            w.updateGeometry()
+        self._root.invalidate()
+        return self._root.sizeHint().width()
+
+    def _set_labels(self, show: bool) -> None:
+        style = Qt.ToolButtonTextUnderIcon if show else Qt.ToolButtonIconOnly
+        for btn in self.findChildren(QToolButton):
+            if btn.text() and btn.toolButtonStyle() != style:
+                btn.setToolButtonStyle(style)
+
+    def _apply_stage(self, labels: bool, level: int) -> None:
+        self._labels_on = bool(labels)
+        self._set_labels(labels)
+
+        hide_view = level >= 1
+        hide_data = level >= 2
+        hide_day = level >= 3
+        hide_copy_clear = level >= 4
+        hide_ctx = level >= 5
+        self._narrow = level > 0
+
+        self._btn_copy.setVisible(not hide_copy_clear)
+        self._btn_clear_table.setVisible(not hide_copy_clear)
+        self._grp_day.setVisible(not hide_day)
+        self._sep_after_day.setVisible(not hide_day)
+        self._grp_data.setVisible(not hide_data)
+        self._sep_after_data.setVisible(not hide_data)
+        self._grp_view.setVisible(not hide_view)
+
+        has_ctx = self._parked_mode or self._skipped_mode
+        ctx_visible = has_ctx and not hide_ctx
+        self._grp_context.setVisible(ctx_visible)
+        self._sep_after_view.setVisible(not hide_view and ctx_visible)
 
         keys: list[str] = []
-        if narrow:
+        if hide_copy_clear:
+            keys.extend(["copy", "clear"])
+        if hide_day:
             keys.extend(
                 [
-                    "copy",
-                    "clear",
                     "today",
                     "edit",
                     "submit",
                     "issues",
                     *(["proof"] if self._proof_on else []),
                     "dupes",
-                    "print",
-                    "import",
-                    "attach",
-                    "filter",
                 ]
             )
-            # Export stays as InstantPopup on ribbon when wide; in narrow add menu acts.
-            # Keep Export visible in Entries area? Put in More as three actions via rebuild.
-        if self._parked_mode:
-            keys.extend(["fix_parked", "clear_parked"])
-        if self._skipped_mode:
-            keys.extend(["revive", "discard"])
+        if hide_data:
+            keys.extend(["print", "import", "attach"])
+        if hide_view:
+            keys.append("filter")
+        # Context actions go to More only when their ribbon group is hidden.
+        if has_ctx and hide_ctx:
+            if self._parked_mode:
+                keys.extend(["fix_parked", "clear_parked"])
+            if self._skipped_mode:
+                keys.extend(["revive", "discard"])
 
-        # Context group visibility: only when mode active AND wide enough to show it.
-        ctx_visible = (self._parked_mode or self._skipped_mode) and not narrow
-        self._grp_context.setVisible(ctx_visible)
-        if not ctx_visible:
-            self._sep_after_view.setVisible(show_view and False)
+        self._rebuild_more_menu(keys, export_in_more=hide_data)
+        self._grp_more.setVisible(bool(keys) or hide_data)
 
-        self._rebuild_more_menu(keys)
-        self._grp_more.setVisible(bool(keys) or narrow)
-        # Export: when narrow, expose via More (xlsx/csv/pdf) and hide ribbon Export.
-        self._btn_export.setVisible(not narrow)
-
-    def _rebuild_more_menu(self, keys: list[str]) -> None:
+    def _rebuild_more_menu(
+        self, keys: list[str], *, export_in_more: bool = False
+    ) -> None:
         self._more_menu.clear()
         self._overflow_keys = list(keys)
         seen: set[str] = set()
@@ -699,7 +749,7 @@ class RegisterRibbonToolbar(QFrame):
                 act.triggered.connect(lambda *_a, s=signal: s.emit())
             self._more_menu.addAction(act)
 
-        if self._narrow:
+        if export_in_more:
             if self._more_menu.actions():
                 self._more_menu.addSeparator()
             for label, fmt in (
@@ -752,8 +802,7 @@ class RegisterRibbonToolbar(QFrame):
         else:
             self._submit_badge.hide()
             self._btn_submit.setToolTip("Submit day to Verify")
-        if self._narrow:
-            self._apply_narrow(True)
+        self._fit()
 
     def _position_submit_badge(self) -> None:
         badge = getattr(self, "_submit_badge", None)
@@ -789,8 +838,7 @@ class RegisterRibbonToolbar(QFrame):
             self._btn_edit.setToolTip("Edit saved rows")
         self._btn_edit.style().unpolish(self._btn_edit)
         self._btn_edit.style().polish(self._btn_edit)
-        if self._narrow:
-            self._apply_narrow(True)
+        self._fit()
 
     def set_undo_redo_enabled(self, *, can_undo: bool, can_redo: bool) -> None:
         self._btn_undo.setEnabled(can_undo)
@@ -808,7 +856,7 @@ class RegisterRibbonToolbar(QFrame):
         """Show the DAY group's Proof button (accountant's Payment Proof)."""
         self._proof_on = bool(on)
         self._btn_proof.setVisible(self._proof_on)
-        self._apply_narrow(self._narrow)
+        self._fit()
 
     def set_wrap_active(self, active: bool) -> None:
         self._btn_wrap.setChecked(bool(active))
@@ -821,8 +869,7 @@ class RegisterRibbonToolbar(QFrame):
             if active
             else "Column filters off — click to show ▾ on headers"
         )
-        if self._narrow:
-            self._apply_narrow(True)
+        self._fit()
 
     def set_mutation_busy(self, busy: bool) -> None:
         self._btn_save.setEnabled(not busy)
@@ -842,8 +889,7 @@ class RegisterRibbonToolbar(QFrame):
             self._btn_discard_skipped.setEnabled(False)
         else:
             self._refresh_parked_actions()
-        if self._narrow:
-            self._apply_narrow(True)
+        self._fit()
 
     def set_dupes_scanning(self, busy: bool) -> None:
         """Show Scanning… on the Dupes ribbon control while soft-dup runs."""
@@ -861,8 +907,7 @@ class RegisterRibbonToolbar(QFrame):
             btn._ribbon_icon = "mdi.content-duplicate"  # type: ignore[attr-defined]
             self._apply_icon(btn, enabled=True)
             btn.setEnabled(True)
-        if self._narrow:
-            self._apply_narrow(True)
+        self._fit()
 
     def set_parked_mode(self, mode: str) -> None:
         if isinstance(mode, bool):
@@ -870,19 +915,17 @@ class RegisterRibbonToolbar(QFrame):
         self._parked_mode = mode == "parked"
         self._skipped_mode = mode == "skipped"
         self._refresh_parked_actions()
-        self._apply_narrow(self._narrow)
+        self._fit()
 
     def set_parked_count(self, count: int) -> None:
         self._parked_count = max(0, int(count or 0))
         self._refresh_parked_actions()
-        if self._narrow:
-            self._apply_narrow(True)
+        self._fit()
 
     def set_skipped_count(self, count: int) -> None:
         self._skipped_count = max(0, int(count or 0))
         self._refresh_parked_actions()
-        if self._narrow:
-            self._apply_narrow(True)
+        self._fit()
 
     def _refresh_parked_actions(self) -> None:
         on = bool(self._parked_mode)

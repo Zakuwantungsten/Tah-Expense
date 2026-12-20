@@ -141,7 +141,6 @@ class Payment:
     txn_time: datetime | None = None
     text_trimmed: bool = False
     ref_missing: bool = False
-    internal: bool = False
     bill: Bill | None = None
     link: str = ""  # reply-quote | auto | amount-only | ""
     why: list[str] = field(default_factory=list)

@@ -270,8 +270,15 @@ def match_register(
                 if len(rs) < 2 or not near(day, _day(p), 1):
                     continue
                 picked = _group_subset(rs, p.amount, charges_rows, used, whole_only=True)
-                if picked:
-                    fits.append((picked, _overlap(rs[0].description, _payment_text(p))))
+                if not picked:
+                    continue
+                words = _overlap(rs[0].description, _payment_text(p))
+                # A gap called a cash-out fee needs something tying these rows
+                # to this payment (shared words, or a bill saying cash out);
+                # else two unrelated 46,000 rows "pay" a 100,000 confirmation.
+                if picked[1] == "cash-out" and not words and not (p.bill and p.bill.cash_out):
+                    continue
+                fits.append((picked, words))
             if not fits:
                 continue
             fits.sort(key=lambda t: t[1], reverse=True)

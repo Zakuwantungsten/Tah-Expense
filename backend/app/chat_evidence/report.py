@@ -40,6 +40,11 @@ _CLASSIC_COLS = {
 }
 _HEADER_SEARCH_ROWS = 10
 MAX_REPORT_ROWS = 5000
+# 2: a line with no date takes the date of the line above (it used to be dropped);
+# lines with no date or no description are listed as problems to fix or skip.
+READER_VERSION = 2
+MISSING_DATE = "missing_date"
+EMPTY_DESCRIPTION = "empty_description"
 
 
 class ReportError(ValueError):
@@ -53,7 +58,11 @@ class ReportParse:
     sheet: str
     rows: list[dict[str, Any]] = field(default_factory=list)
     skipped: int = 0
-    no_date: int = 0
+    no_date: int = 0  # lines without a date of their own (dated as the line above)
+    dropped_no_date: int = 0  # before any dated line: nothing to take the date from
+    # Lines to fix or skip (the upload shows them): no date (``day`` is the
+    # date of the line above, or None) or an amount with no description.
+    problems: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _cell(value: Any) -> str:
@@ -138,7 +147,9 @@ def parse_report(content: bytes, filename: str = "") -> ReportParse:
 def _parse_sheet(ws: Any) -> ReportParse | None:
     rows = ws.iter_rows(values_only=True)
     cols: dict[str, int] | None = None
+    header_at = 0
     for _ in range(_HEADER_SEARCH_ROWS):
+        header_at += 1
         try:
             header = list(next(rows) or [])
         except StopIteration:
@@ -158,6 +169,7 @@ def _parse_sheet(ws: Any) -> ReportParse | None:
         return row[i] if i is not None and i < len(row) else None
 
     out = ReportParse(sheet=ws.title)
+    last_when = None
     for n, raw in enumerate(rows):
         if len(out.rows) >= MAX_REPORT_ROWS:
             raise ReportError(f"More than {MAX_REPORT_ROWS} rows: is this a register?", "too_many_rows")
@@ -165,16 +177,37 @@ def _parse_sheet(ws: Any) -> ReportParse | None:
         desc = _cell(col(row, "description")).upper()
         tzs = parse_amount(col(row, "tzs"))
         usd = parse_amount(col(row, "usd"))
-        if not desc or desc.startswith("TOTAL") or _cell(col(row, "serial")).upper() == "TOTAL":
+        if desc.startswith("TOTAL") or _cell(col(row, "serial")).upper() == "TOTAL" \
+                or (tzs is None and usd is None):
             out.skipped += 1
             continue
         when = parse_excel_date(col(row, "date"))
-        if when is None:
-            out.no_date += 1
-            continue
-        if tzs is None and usd is None:
+        above = last_when
+        if when is not None:
+            last_when = when
+
+        def problem(reason: str, day: Any) -> dict[str, Any]:
+            return {
+                "line": n + 1, "excel_row": header_at + n + 1, "reason": reason,
+                "serial": _serial(col(row, "serial")), "description": desc,
+                "truck": _cell(col(row, "truck")).upper(), "tzs": tzs, "usd": usd,
+                "notes": _cell(col(row, "notes")), "approver": _cell(col(row, "approver")).upper(),
+                "day": (day.date() if isinstance(day, datetime) else day).isoformat() if day else None,
+            }
+
+        if not desc:  # an amount with no description: kept only when fixed
+            out.problems.append(problem(EMPTY_DESCRIPTION, when or above))
             out.skipped += 1
             continue
+        dated_above = False
+        if when is None:
+            # A blank date in a MATUMIZI sheet is the same day as the line above.
+            out.problems.append(problem(MISSING_DATE, above))
+            if above is None:
+                out.dropped_no_date += 1
+                continue
+            when, dated_above = above, True
+            out.no_date += 1
         out.rows.append({
             "line": n + 1,
             "serial": _serial(col(row, "serial")),
@@ -185,8 +218,35 @@ def _parse_sheet(ws: Any) -> ReportParse | None:
             "usd": usd,
             "notes": _cell(col(row, "notes")),
             "approver": _cell(col(row, "approver")).upper(),
+            **({"dated_above": True} if dated_above else {}),
         })
     return out
+
+
+def apply_fixes(parsed: ReportParse, fixes: list[dict[str, Any]]) -> ReportParse:
+    """The desk's choices on the problem lines: ``skip``, or keep with a
+    ``description`` and ``day`` (a line not named keeps the reader's choice)."""
+    by_line = {int(f["line"]): f for f in fixes or [] if f.get("line") is not None}
+    problems = {int(p["line"]): p for p in parsed.problems}
+    rows = {int(r["line"]): r for r in parsed.rows}
+    for line, fix in by_line.items():
+        prob = problems.get(line)
+        if prob is None:
+            continue
+        if fix.get("skip"):
+            rows.pop(line, None)
+            continue
+        desc = str(fix.get("description") or prob["description"] or "").strip().upper()
+        day = str(fix.get("day") or prob["day"] or "")
+        if not desc or not day:
+            continue  # still not usable: left as the reader had it
+        rows[line] = {
+            "line": line, "serial": prob["serial"], "day": day, "description": desc,
+            "truck": prob["truck"], "tzs": prob["tzs"], "usd": prob["usd"],
+            "notes": prob["notes"], "approver": prob["approver"], "fixed": True,
+        }
+    parsed.rows = [rows[k] for k in sorted(rows)]
+    return parsed
 
 
 # A date carrying at least this share of the busiest date's lines is a sheet
@@ -280,8 +340,9 @@ def summarise(parsed: ReportParse, start: date, end: date) -> dict[str, Any]:
         "days": days,
         "skipped": parsed.skipped,
         "no_date": parsed.no_date,
+        "dropped_no_date": parsed.dropped_no_date,
     }
 
 
-__all__ = ["ReportError", "ReportParse", "parse_report", "report_money_in", "report_rows", "sheet_days",
+__all__ = ["EMPTY_DESCRIPTION", "MISSING_DATE", "READER_VERSION", "ReportError", "apply_fixes", "ReportParse", "parse_report", "report_money_in", "report_rows", "sheet_days",
            "summarise"]

@@ -209,11 +209,11 @@ class SearchBox(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 0, 10, 0)
         lay.setSpacing(6)
-        lay.addWidget(S.label("Search", color="#9CA3AF"))
-        self.edit = QLineEdit()
-        self.edit.setPlaceholderText("Filter table · Enter: all chat")
+        self.edit = QLineEdit()  # the input starts at the left edge: no "Search" label before it
+        self.edit.setPlaceholderText("Search table · Enter: all chat")
         self.edit.setToolTip("Typing filters the table you are on (truck, ref, amount, name…).\n"
-                             "Press Enter to also search all the kept chat.")
+                             "Press Enter to also search all the kept chat.\n"
+                             "▾ on a column filters · highlight, then right-click for actions.")
         self.edit.setClearButtonEnabled(True)
         self.edit.setStyleSheet(
             f"QLineEdit {{ font:13px {S.FONT}; border:none; padding:6px 0; background:transparent; color:{S.TEXT}; }}"
