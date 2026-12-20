@@ -18,6 +18,8 @@ datas = [
     ("tahmeed/assets/splash_mark.png", "tahmeed/assets"),
     ("tahmeed/assets/horse_mark.png", "tahmeed/assets"),
     ("tahmeed/assets/logo_blue.png", "tahmeed/assets"),
+    ("tahmeed/assets/tungstack-logo-light-bg.svg", "tahmeed/assets"),
+    ("tahmeed/assets/tungstack-logo-dark-bg.svg", "tahmeed/assets"),
     (
         "tahmeed/assets/mapping_packs/expense_automation.tmpack.json",
         "tahmeed/assets/mapping_packs",

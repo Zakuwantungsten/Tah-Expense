@@ -195,6 +195,63 @@ def _icon_pixmap(kind: str, size: int = 18, color: str = "#8B95A8") -> QPixmap:
     return pm
 
 
+_ASSETS = Path(__file__).resolve().parent.parent / "assets"
+
+
+def _tungstack_logo(height: int, dark_bg: bool) -> QPixmap:
+    """Tungstack logo (mark + wordmark as outlines) rendered crisp at the screen's DPR."""
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtSvg import QSvgRenderer
+
+    name = "tungstack-logo-dark-bg.svg" if dark_bg else "tungstack-logo-light-bg.svg"
+    renderer = QSvgRenderer(str(_ASSETS / name))
+    if not renderer.isValid():
+        return QPixmap()
+    size = renderer.defaultSize()
+    width = round(height * size.width() / max(size.height(), 1))
+    app = QGuiApplication.instance()
+    dpr = app.devicePixelRatio() if app is not None else 1.0
+    pm = QPixmap(round(width * dpr), round(height * dpr))
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    renderer.render(p)
+    p.end()
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+class _PoweredByBadge(QFrame):
+    """'Powered by [tungstack]' pill shown under the Sign In button."""
+
+    def __init__(self, theme: _Theme, parent=None):
+        super().__init__(parent)
+        self.setObjectName("poweredBy")
+        border = "rgba(247, 245, 240, 115)" if theme.dark else "rgba(35, 39, 47, 140)"
+        text = "rgba(247, 245, 240, 190)" if theme.dark else "#5B6573"
+        self.setStyleSheet(
+            f"QFrame#poweredBy {{ border: 1px solid {border}; border-radius: 14px;"
+            " background: transparent; }"
+        )
+        self.setFixedHeight(28)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(13, 0, 14, 0)
+        row.setSpacing(7)
+        label = QLabel("Powered by")
+        label.setStyleSheet(f"color: {text}; font-size: 10.5px; background: transparent; border: none;")
+        row.addWidget(label, 0, Qt.AlignVCenter)
+        logo = QLabel()
+        logo.setStyleSheet("background: transparent; border: none;")
+        pm = _tungstack_logo(18, theme.dark)
+        if pm.isNull():
+            logo.setText("tungstack")
+            logo.setStyleSheet(f"color: {text}; font-size: 12px; font-weight: 700; background: transparent; border: none;")
+        else:
+            logo.setPixmap(pm)
+        row.addWidget(logo, 0, Qt.AlignVCenter)
+        self.setToolTip("Tungstack")
+
+
 class _BrandPanel(QWidget):
     """Left pane: logo + layered geometry (waves, arcs, glow divider)."""
 
@@ -218,16 +275,6 @@ class _BrandPanel(QWidget):
         if not pix.isNull():
             self._logo.setPixmap(pix)
         root.addWidget(self._logo)
-
-        root.addSpacing(12)
-
-        powered = QLabel(f"Powered by {APP_NAME}")
-        powered.setAlignment(Qt.AlignCenter)
-        powered.setStyleSheet(
-            f"color: {theme.muted}; font-size: 12px; letter-spacing: 0.4px;"
-            "background: transparent;"
-        )
-        root.addWidget(powered)
         root.addStretch(3)
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -597,7 +644,7 @@ class LoginWindow(QWidget):
         right_layout.addWidget(self._stack)
         root.addWidget(right, 6)
 
-    def _form_shell(self) -> tuple[QWidget, QVBoxLayout]:
+    def _form_shell(self, *, powered_by: bool = False) -> tuple[QWidget, QVBoxLayout]:
         t = self._t
         page = QWidget()
         page.setStyleSheet(f"background: {t.bg_right};")
@@ -621,12 +668,26 @@ class LoginWindow(QWidget):
         version.setStyleSheet(
             f"color: {t.muted}; font-size: 11px; background: transparent;"
         )
-        outer.addWidget(version, 0, Qt.AlignRight)
+        if powered_by:
+            # Badge centred under the form, on the same row as the version label.
+            bottom = QHBoxLayout()
+            bottom.setContentsMargins(0, 0, 0, 0)
+            balance = QWidget()
+            balance.setFixedWidth(version.sizeHint().width())
+            balance.setStyleSheet("background: transparent;")
+            bottom.addWidget(balance)
+            bottom.addStretch(1)
+            bottom.addWidget(_PoweredByBadge(t), 0, Qt.AlignVCenter)
+            bottom.addStretch(1)
+            bottom.addWidget(version, 0, Qt.AlignVCenter)
+            outer.addLayout(bottom)
+        else:
+            outer.addWidget(version, 0, Qt.AlignRight)
         return page, layout
 
     def _build_login_page(self) -> QWidget:
         t = self._t
-        page, layout = self._form_shell()
+        page, layout = self._form_shell(powered_by=True)
 
         title = QLabel(
             "<span style=\"font-size:26px; font-weight:700; font-family:"
