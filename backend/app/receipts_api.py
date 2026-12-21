@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from datetime import date, datetime
 from typing import Annotated, Any
 
@@ -127,6 +129,8 @@ from .receipt_storage_health import (
     storage_unavailable_error_payload,
 )
 from .serialization import json_safe, object_id
+
+_log = logging.getLogger(__name__)
 
 receipts = APIRouter(prefix="/receipts", tags=["receipts"])
 
@@ -1243,15 +1247,18 @@ async def post_chunked_upload_bundle(request: Request, actor: DeskActor) -> dict
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > BUNDLE_MAX_BYTES:
         raise ApiError(413, "bundle_too_large", "Upload bundle is too large")
+    started = time.perf_counter()
     buf = bytearray()
     async for piece in request.stream():
         buf.extend(piece)
         if len(buf) > BUNDLE_MAX_BYTES:
             raise ApiError(413, "bundle_too_large", "Upload bundle is too large")
+    received = time.perf_counter()
     db = _database(request)
     base = await resolve_attachments_directory(_settings(request), db)
     try:
         files = parse_bundle(bytes(buf))
+        size = len(buf)
         del buf
         items = await asyncio.to_thread(
             stage_bundle, base, files, owner=_chunk_owner(actor)
@@ -1260,7 +1267,22 @@ async def post_chunked_upload_bundle(request: Request, actor: DeskActor) -> dict
         raise _chunked_api_error(exc) from None
     except OSError as exc:
         raise ApiError(500, "storage_error", "Could not stage upload") from exc
-    return {"items": items, "workers": api_workers()}
+    receive_ms = int((received - started) * 1000)
+    stage_ms = int((time.perf_counter() - received) * 1000)
+    # Where a slow "Waiting for the server to confirm" goes: receive = body
+    # still arriving through Cloudflare / the tunnel; stage = receipt disk.
+    _log.info(
+        "upload bundle: %d files, %.1f MB, receive %d ms, stage %d ms",
+        len(items),
+        size / (1024 * 1024),
+        receive_ms,
+        stage_ms,
+    )
+    return {
+        "items": items,
+        "workers": api_workers(),
+        "timing": {"receive_ms": receive_ms, "stage_ms": stage_ms},
+    }
 
 
 @receipts.get("/uploads/{upload_id}")

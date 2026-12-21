@@ -262,20 +262,27 @@ def test_bad_bundle_rejected(mutate) -> None:
 
 def test_bundle_failure_rolls_back_staged_files(tmp_path: Path, monkeypatch) -> None:
     base = tmp_path / "att"
-    real = ops.create_session
-    calls = {"n": 0}
+    real = ops._write_durable
 
-    def flaky(*a, **kw):  # noqa: ANN002, ANN003
-        calls["n"] += 1
-        if calls["n"] == 2:
+    def flaky(path, data):  # noqa: ANN001
+        if data == b"2":
             raise OSError("disk went away")
-        return real(*a, **kw)
+        return real(path, data)
 
-    monkeypatch.setattr(ops, "create_session", flaky)
+    monkeypatch.setattr(ops, "_write_durable", flaky)
     with pytest.raises(OSError):
         ops.stage_bundle(base, [("a.pdf", b"1"), ("b.pdf", b"2")], owner="u")
     root = ops.chunked_root(base)
     assert not root.exists() or not any(root.iterdir())
+
+
+def test_bundle_many_files_parallel_write(tmp_path: Path) -> None:
+    """A folder-sized bundle (more files than fsync threads) stays in order."""
+    base = tmp_path / "att"
+    files = [(f"f{i:03d}.pdf", f"%PDF-{i}".encode() * (i + 1)) for i in range(100)]
+    staged = ops.stage_bundle(base, files, owner="u")
+    ids = [s["upload_id"] for s in staged]
+    assert ops.read_completed_uploads(base, ids, owner="u") == files
 
 
 def test_bundle_endpoint_round_trip(tmp_path: Path) -> None:

@@ -1,0 +1,850 @@
+﻿Using Python: C:\Users\Tungsten\Desktop\tahmeed-expense\.venv\Scripts\python.exe
+Installing pinned application and build dependencies...
+powershell : 
+At line:1 char:643
++ ... ed-expense; powershell -NoProfile -ExecutionPolicy Bypass -File scrip ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[notice] A new release of pip is available: 26.3 -> 26.3.1
+[notice] To update, run: C:\Users\Tungsten\Desktop\tahmeed-expense\.venv\Scripts\python.exe -m pip install --upgrade 
+pip
+Building desktop version 4.8.22...
+175 INFO: PyInstaller: 6.22.3, contrib hooks: 2026.11
+175 INFO: Python: 3.14.5
+208 INFO: Platform: Windows-11-10.0.26300-SP0
+208 INFO: Python environment: C:\Users\Tungsten\Desktop\tahmeed-expense\.venv
+211 INFO: Removing temporary files and cleaning cache in C:\Users\Tungsten\AppData\Local\pyinstaller
+130 WARNING: Failed to collect submodules for 'motor.frameworks.tornado' because importing 'motor.frameworks.tornado' 
+raised: ModuleNotFoundError: No module named 'tornado'
+1670 INFO: Module search paths (PYTHONPATH):
+['C:\\Users\\Tungsten\\Desktop\\tahmeed-expense',
+ 'C:\\Users\\Tungsten\\AppData\\Local\\Python\\pythoncore-3.14-64\\python314.zip',
+ 'C:\\Users\\Tungsten\\AppData\\Local\\Python\\pythoncore-3.14-64\\DLLs',
+ 'C:\\Users\\Tungsten\\AppData\\Local\\Python\\pythoncore-3.14-64\\Lib',
+ 'C:\\Users\\Tungsten\\AppData\\Local\\Python\\pythoncore-3.14-64',
+ 'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv',
+ 'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages',
+ 'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense']
+2134 INFO: Appending 'datas' from .spec
+2136 INFO: checking Analysis
+2136 INFO: Building Analysis because Analysis-00.toc is non existent
+2136 INFO: Looking for Python shared library...
+2136 INFO: Using Python shared library: C:\Users\Tungsten\AppData\Local\Python\pythoncore-3.14-64\python314.dll
+2136 INFO: Running Analysis Analysis-00.toc
+2136 INFO: Target bytecode optimization level: 0
+2136 INFO: Initializing module dependency graph...
+2138 INFO: Initializing module graph hook caches...
+2158 INFO: Analyzing modules for base_library.zip ...
+4645 INFO: Processing standard module hook 'hook-encodings.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+5465 INFO: Processing standard module hook 'hook-pickle.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+5887 INFO: Processing standard module hook 'hook-math.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+6211 INFO: Processing standard module hook 'hook-difflib.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+6246 INFO: Processing standard module hook 'hook-heapq.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+11549 INFO: Caching module dependency graph...
+11618 INFO: Analyzing C:\Users\Tungsten\Desktop\tahmeed-expense\run.py
+11956 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+12155 INFO: Processing standard module hook 'hook-xml.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+12824 INFO: Processing standard module hook 'hook-sysconfig.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+12843 INFO: Processing standard module hook 'hook-_ctypes.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+13725 INFO: Processing standard module hook 'hook-PySide6.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+13984 INFO: Processing standard module hook 'hook-shiboken6.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+14389 INFO: Processing standard module hook 'hook-PySide6.QtNetwork.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+18322 INFO: Processing standard module hook 'hook-PySide6.QtCore.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+23552 INFO: Processing standard module hook 'hook-PySide6.QtWidgets.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+29108 INFO: Processing standard module hook 'hook-PySide6.QtGui.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+62890 INFO: Processing standard module hook 'hook-platform.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+62937 INFO: Processing standard module hook 'hook-numpy.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+63472 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+63474 INFO: SetuptoolsInfo: initializing cached setuptools info...
+66942 INFO: Processing standard module hook 'hook-webbrowser.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+72405 INFO: Processing standard module hook 'hook-psutil.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+74502 INFO: Processing standard module hook 'hook-certifi.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+74649 INFO: Processing standard module hook 'hook-anyio.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+76428 INFO: Processing standard module hook 'hook-pygments.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+78112 INFO: Processing standard module hook 'hook-PySide6.QtSvg.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+78985 INFO: Processing standard module hook 'hook-qtawesome.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+79009 INFO: Processing standard module hook 'hook-qtpy.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+79009 INFO: hook-qtpy: selected 'PySide6' as Qt bindings because hook for 'PySide6' has been run before.
+79010 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+79333 INFO: Processing standard module hook 'hook-PySide6.QtDataVisualization.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+84691 INFO: Processing standard module hook 'hook-PySide6.QtOpenGL.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+89191 INFO: Processing standard module hook 'hook-PySide6.QtOpenGLWidgets.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+93444 INFO: Processing standard module hook 'hook-openpyxl.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+93974 INFO: Processing standard module hook 'hook-xml.etree.cElementTree.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+97124 INFO: Processing standard module hook 'hook-pymupdf.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+105012 INFO: Processing standard module hook 'hook-PySide6.QtPrintSupport.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+111031 INFO: Processing standard module hook 'hook-PySide6.QtPdf.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+113852 INFO: Processing standard module hook 'hook-PySide6.QtPdfWidgets.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+122926 INFO: Processing standard module hook 'hook-cryptography.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+126651 INFO: hook-cryptography: cryptography does not seem to be using dynamically linked OpenSSL.
+127002 INFO: Analyzing hidden import 'motor'
+128685 INFO: Processing standard module hook 'hook-bcrypt.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+128707 INFO: Processing pre-safe-import-module hook 'hook-backports.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+128708 INFO: Setuptools: 'backports' appears to be a full setuptools-vendored copy - creating alias to 
+'setuptools._vendor.backports'!
+128721 INFO: Processing standard module hook 'hook-setuptools.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+128748 INFO: Processing pre-safe-import-module hook 'hook-distutils.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+128804 INFO: Processing pre-safe-import-module hook 'hook-jaraco.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+128805 INFO: Setuptools: 'jaraco' appears to be a full setuptools-vendored copy - creating alias to 
+'setuptools._vendor.jaraco'!
+128824 INFO: Processing pre-safe-import-module hook 'hook-more_itertools.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+128825 INFO: Setuptools: 'more_itertools' appears to be a setuptools-vendored copy - creating alias to 
+'setuptools._vendor.more_itertools'!
+129086 INFO: Processing standard module hook 'hook-_osx_support.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+129868 INFO: Processing standard module hook 'hook-setuptools._vendor.jaraco.text.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+129871 INFO: Processing pre-safe-import-module hook 'hook-importlib_resources.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+132115 INFO: Processing pre-safe-import-module hook 'hook-tomli.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+132116 INFO: Setuptools: 'tomli' appears to be a setuptools-vendored copy - creating alias to 
+'setuptools._vendor.tomli'!
+133029 INFO: Processing pre-safe-import-module hook 'hook-wheel.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+133029 INFO: Setuptools: 'wheel' appears to be a setuptools-vendored copy - creating alias to 
+'setuptools._vendor.wheel'!
+134159 INFO: Processing standard module hook 'hook-dns.rdata.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+137146 INFO: Analyzing hidden import 'motor.frameworks.asyncio'
+137153 INFO: Analyzing hidden import 'motor.motor_asyncio'
+137155 INFO: Analyzing hidden import 'motor.web'
+137160 INFO: Analyzing hidden import 'pymongo.auth_oidc'
+137162 INFO: Analyzing hidden import 'pymongo.event_loggers'
+137171 INFO: Analyzing hidden import 'pymongo.pool'
+137173 INFO: Analyzing hidden import 'pyqtgraph'
+137184 INFO: Processing standard module hook 'hook-pyqtgraph.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+1208 WARNING: Failed to collect submodules for 'pyqtgraph.opengl' because importing 'pyqtgraph.opengl' raised: 
+ModuleNotFoundError: No module named 'OpenGL'
+139381 INFO: hook-pyqtgraph: selected 'PySide6' as Qt bindings because hook for 'PySide6' has been run before.
+139463 INFO: Processing standard module hook 'hook-PySide6.QtTest.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+141737 INFO: Processing standard module hook 'hook-xml.dom.domreg.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+143320 INFO: Processing module hooks (post-graph stage)...
+148326 INFO: Performing binary vs. data reclassification (382 entries)
+148449 INFO: Looking for ctypes DLLs
+148577 INFO: Analyzing run-time hooks ...
+148587 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+148591 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+148594 INFO: Including run-time hook 'pyi_rth_inspect.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+148599 INFO: Including run-time hook 'pyi_rth_pyside6.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+148602 INFO: Processing pre-find-module-path hook 'hook-_pyi_rth_utils.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+148604 INFO: Processing standard module hook 'hook-_pyi_rth_utils.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+148608 INFO: Including run-time hook 'pyi_rth_pyqtgraph_multiprocess.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks'
+148611 INFO: Including run-time hook 'pyi_rth_cryptography_openssl.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks'
+148613 INFO: Including run-time hook 'pyi_rth_setuptools.py' from 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+148652 INFO: Creating base_library.zip...
+148680 INFO: Looking for dynamic libraries
+C:\Users\Tungsten\Desktop\tahmeed-expense\.venv\Lib\site-packages\fitz\__init__.py:17: FutureWarning: The `fitz` API 
+is deprecated and will be removed in future. Use `import pymupdf` instead.
+  warnings.warn(
+151192 INFO: Extra DLL search directories (AddDllDirectory): 
+['C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\shiboken6', 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\numpy.libs', 
+'C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\rapidfuzz.libs']
+151192 INFO: Extra DLL search directories (PATH): 
+['C:\\Users\\Tungsten\\Desktop\\tahmeed-expense\\.venv\\Lib\\site-packages\\PySide6']
+153532 INFO: Warnings written to C:\Users\Tungsten\Desktop\tahmeed-expense\build\tahmeed\warn-tahmeed.txt
+153761 INFO: Graph cross-reference written to C:\Users\Tungsten\Desktop\tahmeed-expense\build\tahmeed\xref-tahmeed.html
+153898 INFO: checking PYZ
+153899 INFO: Building PYZ because PYZ-00.toc is non existent
+153899 INFO: Building PYZ (ZlibArchive) C:\Users\Tungsten\Desktop\tahmeed-expense\build\tahmeed\PYZ-00.pyz
+156517 INFO: Building PYZ (ZlibArchive) C:\Users\Tungsten\Desktop\tahmeed-expense\build\tahmeed\PYZ-00.pyz completed 
+successfully.
+156583 INFO: checking PKG
+156583 INFO: Building PKG because PKG-00.toc is non existent
+156583 INFO: Building PKG (CArchive) meedexpe.pkg
+156620 INFO: Building PKG (CArchive) meedexpe.pkg completed successfully.
+156621 INFO: Bootloader 
+C:\Users\Tungsten\Desktop\tahmeed-expense\.venv\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\runw.exe
+156621 INFO: checking EXE
+156622 INFO: Building EXE because EXE-00.toc is non existent
+156622 INFO: Building EXE from EXE-00.toc
+156622 INFO: Copying bootloader EXE to C:\Users\Tungsten\Desktop\tahmeed-expense\build\tahmeed\meedexpe.exe
+156630 INFO: Copying icon to EXE
+156637 INFO: Copying 0 resources to EXE
+156637 INFO: Embedding manifest in EXE
+156644 INFO: Appending PKG archive to EXE
+156660 INFO: Fixing EXE headers
+156841 INFO: Building EXE from EXE-00.toc completed successfully.
+156852 INFO: checking COLLECT
+156853 INFO: Building COLLECT because COLLECT-00.toc is non existent
+156853 INFO: Removing dir C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe
+157973 INFO: Building COLLECT COLLECT-00.toc
+159964 INFO: Building COLLECT COLLECT-00.toc completed successfully.
+159983 INFO: Build complete! The results are available in: C:\Users\Tungsten\Desktop\tahmeed-expense\dist
+Compiling per-user installer with C:\Users\Tungsten\AppData\Local\Programs\Inno Setup 6\ISCC.exe...
+Inno Setup 6 Command-Line Compiler
+Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
+Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.
+Portions Copyright (C) 2001-2004 Alex Yackimoff. All rights reserved.
+https://www.innosetup.com
+
+Compiler engine version: Inno Setup 6.7.3
+Non-commercial use only
+
+Preprocessing
+   Reading file: C:\Users\Tungsten\AppData\Local\Programs\Inno Setup 6\ISPPBuiltins.iss
+Parsing [Setup] section, line 18
+Parsing [Setup] section, line 19
+Parsing [Setup] section, line 20
+Parsing [Setup] section, line 21
+Parsing [Setup] section, line 22
+Parsing [Setup] section, line 23
+Parsing [Setup] section, line 24
+Parsing [Setup] section, line 25
+Parsing [Setup] section, line 26
+Parsing [Setup] section, line 27
+Parsing [Setup] section, line 28
+Parsing [Setup] section, line 29
+Parsing [Setup] section, line 30
+Parsing [Setup] section, line 31
+Parsing [Setup] section, line 34
+Parsing [Setup] section, line 35
+Parsing [Setup] section, line 36
+Parsing [Setup] section, line 37
+Reading file (WizardImageFile)
+Reading file (WizardSmallImageFile)
+Preparing Setup program executable
+   Verification successful
+   Updating icons (Setup.e32)
+   Updating version info (Setup.e32)
+Determining language code pages
+Parsing [Languages] section, line 40
+   Reading file: C:\Users\Tungsten\AppData\Local\Programs\Inno Setup 6\Default.isl
+   Messages in script file
+Reading default messages from Default.isl
+Parsing [Languages] section, line 40
+   Reading file: C:\Users\Tungsten\AppData\Local\Programs\Inno Setup 6\Default.isl
+Parsing [LangOptions], [Messages], and [CustomMessages] sections
+   Messages in script file
+Reading [Code] section
+Parsing [Tasks] section, line 43
+Parsing [Icons] section, line 50
+Parsing [Icons] section, line 51
+Parsing [Run] section, line 54
+Parsing [Files] section, line 47
+Compiling [Code] section
+Deleting meedexpeSetup-4.8.22.exe from output directory
+Creating setup files
+   Verification successful
+   Updating icons (Setup.exe)
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\meedexpe.exe
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\.env.build
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-console-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-datetime-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-debug-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-errorhandling-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-fibers-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-file-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-file-l1-2-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-file-l2-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-handle-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-heap-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-interlocked-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-libraryloader-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-localization-l1-2-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-memory-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-namedpipe-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-processenvironment-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-processthreads-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-processthreads-l1-1-1.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-profile-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-rtlsupport-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-string-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-synch-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-synch-l1-2-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-sysinfo-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-timezone-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-core-util-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-conio-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-convert-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-environment-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-filesystem-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-heap-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-locale-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-math-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-private-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-process-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-runtime-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-stdio-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-string-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-time-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\api-ms-win-crt-utility-l1-1-0.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\base_library.zip
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\libcrypto-3.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\libffi-8.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\libssl-3.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\logo.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\logo_blue.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyexpat.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\python3.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\python314.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\select.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\ucrtbase.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\unicodedata.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\VCRUNTIME140.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\VCRUNTIME140_1.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_asyncio.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_bz2.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_cffi_backend.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_ctypes.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_decimal.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_elementtree.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_hashlib.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_lzma.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_multiprocessing.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_overlapped.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_queue.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_socket.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_ssl.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_uuid.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_wmi.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\_zstd.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\bcrypt\_bcrypt.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\bson\_cbson.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\certifi\cacert.pem
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\certifi\py.typed
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\click-8.5.1.dist-info\INSTALLER
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\click-8.5.1.dist-info\METADATA
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\click-8.5.1.dist-info\RECORD
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\click-8.5.1.dist-info\WHEEL
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\click-8.5.1.dist-info\licenses\LICENSE.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography\hazmat\bindings\_rust.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\INSTALLER
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\METADATA
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\RECORD
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\REQUESTED
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\WHEEL
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\licenses\LICENSE
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\licenses\LICENSE.APACHE
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\licenses\LICENSE.BSD
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\sboms\cryptography-rust.cyclonedx.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\cryptography-51.0.1.dist-info\sboms\sbom.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\fft\_pocketfft_umath.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\linalg\_umath_linalg.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\bit_generator.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\mtrand.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\_bounded_integers.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\_common.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\_generator.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\_mt19937.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\_pcg64.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\_philox.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\random\_sfc64.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\_core\_multiarray_tests.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy\_core\_multiarray_umath.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\DELVEWHEEL
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\entry_points.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\INSTALLER
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\METADATA
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\RECORD
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\WHEEL
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\LICENSE.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\fft\pocketfft\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\linalg\lapack_lite\LICENSE.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\ma\LICENSE
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\random\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\random\src\distributions\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\random\src\mt19937\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\random\src\pcg64\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\random\src\philox\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\random\src\sfc64\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\random\src\splitmix64\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\_core\include\numpy\libdivide\LICENSE.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\_core\src\common\pythoncapi-compat\COPYING
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\_core\src\highway\LICENSE
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\_core\src\multiarray\dragon4_LICENSE.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\_core\src\npysort\x86-simd-sort\LICENSE.md
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy-2.5.5.dist-info\licenses\numpy\_core\src\umath\svml\LICENSE
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy.libs\libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\numpy.libs\msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\psutil\_psutil_windows.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymongo\_cmessage.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymongo-4.20.2.dist-info\INSTALLER
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymongo-4.20.2.dist-info\METADATA
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymongo-4.20.2.dist-info\RECORD
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymongo-4.20.2.dist-info\REQUESTED
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymongo-4.20.2.dist-info\WHEEL
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymongo-4.20.2.dist-info\licenses\LICENSE
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdfcpp64.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\py.typed
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\_extra.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\_mupdf.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\onnx\global_config.yaml
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\feature_imf1.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\feature_imf2.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\layout_imf1.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\layout_imf1.yaml
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\layout_rf2.4.1+imf1.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\layout_rf2.4.1+imf1.yaml
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\layout_rf2.4.1.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\layout_rf2.4.1.yaml
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v1.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v1a.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v1t.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v1_old.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v2c.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v2_conn.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v2_grid.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v3.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v4.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v4_do.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\layout\resources\onnx\table_grid_model_v4_ep.onnx
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\classes.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\classes2.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\exceptions.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\extra.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\functions.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\html.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\internal.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\memento.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\ucdn.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\archive.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\band-writer.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\barcode.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\bidi.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\bitmap.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\buffer.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\color.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\compress.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\compressed-buffer.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\config.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\context.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\crypt.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\deskew.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\device.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\display-list.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\document.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\export.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\filter.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\font.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\geometry.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\getopt.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\glyph-cache.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\glyph.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\hash.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\heap-imp.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\heap.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\hyphen.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\image.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\json.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\link.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\log.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\options.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\outline.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\output-svg.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\output.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\path.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\pixmap.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\pool.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\regexp.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\separation.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\shade.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\store.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\story-writer.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\story.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\stream.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\string-util.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\structured-text.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\system.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\text.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\track-usage.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\transition.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\tree.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\types.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\util.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\version.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\write-pixmap.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\writer.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\fitz\xml.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\helpers\mu-office-lib.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\helpers\mu-threads.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\helpers\pkcs7-openssl.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\annot.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\clean.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\cmap.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\crypt.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\document.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\event.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\font.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\form.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\image-rewriter.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\interpret.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\javascript.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\name-table.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\object.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\page.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\parse.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\recolor.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\resource.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\xref.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\include\mupdf\pdf\zugferd.h
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\lib\libmuthreads.lib
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pymupdf\mupdf-devel\lib\mupdfcpp64.lib
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CC-BY license - applies to CET color map data.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CC0 legal code - applies to virids, magma, plasma, inferno and cividis.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C1s.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C2s.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C3.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C3s.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C4.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C4s.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C5.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C5s.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C6.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C6s.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C7.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-C7s.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBC1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBC2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBD1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBL1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBL2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBTC1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBTC2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBTD1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBTL1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-CBTL2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D10.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D11.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D12.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D13.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D1A.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D3.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D4.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D6.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D7.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D8.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-D9.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-I1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-I2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-I3.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L10.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L11.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L12.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L13.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L14.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L15.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L16.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L17.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L18.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L19.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L3.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L4.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L5.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L6.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L7.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L8.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-L9.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-R1.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-R2.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-R3.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\CET-R4.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\cividis.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\inferno.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\magma.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\PAL-relaxed.hex
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\PAL-relaxed_bright.hex
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\plasma.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\turbo.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\colors\maps\viridis.csv
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\auto.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\ctrl.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\default.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\icons.svg
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\invisibleEye.svg
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\lock.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\peegee\peegee.svg
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\peegee\peegee_128px.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\peegee\peegee_128px@2x.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\peegee\peegee_192px.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\peegee\peegee_256px.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\peegee\peegee_256px@2x.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\peegee\peegee_512px.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\icons\peegee\peegee_512px@2x.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\Qt\QtSvg.pyi
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\Qt\QtTest.pyi
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\Qt\__init__.pyi
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\Qt\QtCore\__init__.pyi
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\Qt\QtGui\__init__.pyi
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\pyqtgraph\Qt\QtWidgets\__init__.pyi
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\MSVCP140.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\MSVCP140_1.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\MSVCP140_2.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\opengl32sw.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\pyside6.abi3.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Core.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6DataVisualization.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Gui.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Network.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6OpenGL.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6OpenGLWidgets.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Pdf.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6PdfWidgets.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6PrintSupport.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Qml.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6QmlMeta.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6QmlModels.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6QmlWorkerScript.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Quick.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Svg.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Test.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6VirtualKeyboard.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\Qt6Widgets.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtCore.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtDataVisualization.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtGui.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtNetwork.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtOpenGL.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtOpenGLWidgets.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtPdf.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtPdfWidgets.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtPrintSupport.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtSvg.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtTest.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\QtWidgets.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\VCRUNTIME140.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\VCRUNTIME140_1.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\generic\qtuiotouchplugin.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\iconengines\qsvgicon.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qgif.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qicns.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qico.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qjpeg.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qpdf.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qsvg.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qtga.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qtiff.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qwbmp.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\imageformats\qwebp.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\networkinformation\qnetworklistmanager.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\platforminputcontexts\qtvirtualkeyboardplugin.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\platforms\qdirect2d.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\platforms\qminimal.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\platforms\qoffscreen.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\platforms\qwindows.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\styles\qmodernwindowsstyle.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\tls\qcertonlybackend.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\tls\qopensslbackend.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\plugins\tls\qschannelbackend.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_ar.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_bg.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_ca.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_cs.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_da.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_de.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_en.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_es.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_fa.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_fi.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_fr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_gd.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_he.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_hr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_hu.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_it.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_ja.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_ka.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_kk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_ko.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_lg.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_lv.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_nl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_nn.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_pl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_pt_BR.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_ru.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_sk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_sv.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_tr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_uk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_zh_CN.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qtbase_zh_TW.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_ar.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_bg.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_ca.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_cs.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_da.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_de.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_en.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_es.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_fa.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_fi.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_fr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_gd.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_gl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_he.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_ar.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_bg.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_ca.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_cs.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_da.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_de.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_en.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_es.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_fr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_gl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_hr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_hu.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_it.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_ja.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_ka.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_kk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_ko.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_nl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_nn.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_pl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_pt_BR.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_ru.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_sk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_sl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_sv.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_tr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_uk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_zh_CN.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_help_zh_TW.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_hr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_hu.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_it.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_ja.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_ka.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_kk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_ko.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_lg.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_lt.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_lv.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_nl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_nn.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_pl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_pt_BR.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_pt_PT.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_ru.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_sk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_sl.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_sv.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_tr.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_uk.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_zh_CN.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\PySide6\translations\qt_zh_TW.qm
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\codicon-0.0.36.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\codicon-charmap-0.0.36.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\elusiveicons-webfont-2.0.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\elusiveicons-webfont-charmap-2.0.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome5-brands-webfont-5.15.4.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome5-brands-webfont-charmap-5.15.4.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome5-regular-webfont-5.15.4.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome5-regular-webfont-charmap-5.15.4.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome5-solid-webfont-5.15.4.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome5-solid-webfont-charmap-5.15.4.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome6-brands-webfont-6.7.2.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome6-brands-webfont-charmap-6.7.2.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome6-regular-webfont-6.7.2.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome6-regular-webfont-charmap-6.7.2.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome6-solid-webfont-6.7.2.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\fontawesome6-solid-webfont-charmap-6.7.2.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\materialdesignicons5-webfont-5.9.55.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\materialdesignicons5-webfont-charmap-5.9.55.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\materialdesignicons6-webfont-6.9.96.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\materialdesignicons6-webfont-charmap-6.9.96.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\phosphor-1.3.0.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\phosphor-charmap-1.3.0.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\remixicon-2.5.0.ttf
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\qtawesome\fonts\remixicon-charmap-2.5.0.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\rapidfuzz\fuzz_cpp.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\rapidfuzz\fuzz_cpp_avx2.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\rapidfuzz\process_cpp_impl.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\rapidfuzz\utils_cpp.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\rapidfuzz\_feature_detector_cpp.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\rapidfuzz\distance\metrics_cpp.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\rapidfuzz\distance\metrics_cpp_avx2.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\rapidfuzz\distance\_initialize_cpp.cp314-win_amd64.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\setuptools\_vendor\jaraco\text\Lorem ipsum.txt
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\shiboken6\MSVCP140.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\shiboken6\Shiboken.pyd
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\shiboken6\shiboken6.abi3.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\shiboken6\VCRUNTIME140.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\shiboken6\VCRUNTIME140_1.dll
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\app.ico
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\app_icon.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\horse_mark.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\logo_blue.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\splash_mark.png
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\tungstack-logo-dark-bg.svg
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\tungstack-logo-light-bg.svg
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\update_public_keys.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\tahmeed\assets\mapping_packs\expense_automation.tmpack.json
+   Compressing: C:\Users\Tungsten\Desktop\tahmeed-expense\dist\meedexpe\_internal\yaml\_yaml.cp314-win_amd64.pyd
+   Compressing Setup program executable
+   Updating version info (Setup.exe)
+   Updating manifest (Setup.exe)
+
+
+Successful compile (82.984 sec). Resulting Setup program filename is:
+C:\Users\Tungsten\Desktop\tahmeed-expense\installer_output\meedexpeSetup-4.8.22.exe
+Built sole release artifact:
+  C:\Users\Tungsten\Desktop\tahmeed-expense\installer_output\meedexpeSetup-4.8.22.exe

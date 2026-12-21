@@ -25,6 +25,7 @@ import os
 import shutil
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -55,6 +56,9 @@ BUNDLE_MAGIC = b"TBND1\n"
 BUNDLE_MAX_BYTES = 24 * 1024 * 1024
 BUNDLE_MAX_FILES = 128
 _BUNDLE_MANIFEST_MAX = 256 * 1024
+# Files of one bundle written + fsynced at once (parallel fsyncs share
+# disk journal commits instead of waiting for one each).
+_BUNDLE_FSYNC_THREADS = 16
 
 
 def api_workers() -> int:
@@ -208,6 +212,40 @@ def parse_bundle(body: bytes) -> list[tuple[str, bytes]]:
     return out
 
 
+def _check_free_space(root: Path, total: int) -> None:
+    try:
+        free = shutil.disk_usage(root).free
+    except OSError:
+        return
+    if total + DISK_HEADROOM_BYTES > free:
+        raise ChunkedUploadError(
+            "Not enough free space on the receipt disk for this file "
+            f"({total / (1024 * 1024):.0f} MB needed).",
+            code="disk_full",
+            status=507,
+        )
+
+
+def _session_meta(upload_id: str, name: str, total: int, owner: str) -> dict[str, Any]:
+    return {
+        "upload_id": upload_id,
+        "filename": name,
+        "size": total,
+        "chunk_size": CHUNK_SIZE,
+        "chunk_count": chunk_count(total, CHUNK_SIZE),
+        "owner": owner,
+        "created_at": time.time(),
+    }
+
+
+def _write_durable(path: Path, data: bytes) -> None:
+    """Write *data* and fsync it (runs in the bundle's thread pool)."""
+    with path.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def stage_bundle(
     base: Path, files: list[tuple[str, bytes]], *, owner: str
 ) -> list[dict[str, Any]]:
@@ -216,28 +254,54 @@ def stage_bundle(
     Same on-disk shape as a chunked session, so ``read_completed_uploads`` and
     every ``upload_ids`` endpoint accept them unchanged. All-or-nothing: on
     any failure the sessions created so far are removed.
+
+    Fast path: one free-space check for the whole bundle, and the files are
+    written + fsynced in parallel. Done one after another, every fsync waited
+    for its own disk journal commit: a 300-file folder batch took minutes on
+    the server while the desktop showed "Waiting for the server to confirm".
+    Parallel fsyncs share commits. Part markers are written only once every
+    file's bytes are durable, so a crash leaves sessions "incomplete" (the
+    desktop resends), never complete with missing bytes.
     """
+    if not files:
+        return []
+    root = chunked_root(base)
+    root.mkdir(parents=True, exist_ok=True)
+    _maybe_sweep(base)
+    _check_free_space(root, sum(len(data) for _name, data in files))
+    folders: list[Path] = []
     made: list[dict[str, Any]] = []
     try:
-        for name, data in files:
-            session = create_session(base, filename=name, size=len(data), owner=owner)
-            folder = chunked_root(base) / session["upload_id"]
-            with (folder / _DATA).open("r+b") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            for index in range(int(session["chunk_count"])):
+        jobs: list[tuple[Path, bytes]] = []
+        metas: list[dict[str, Any]] = []
+        for raw_name, data in files:
+            name = Path(str(raw_name or "")).name.strip() or "file"
+            if not data:
+                raise ChunkedUploadError("Empty file rejected", code="empty_file")
+            upload_id = uuid.uuid4().hex
+            folder = root / upload_id
+            (folder / _CHUNKS).mkdir(parents=True)
+            folders.append(folder)
+            metas.append(_session_meta(upload_id, name, len(data), owner))
+            jobs.append((folder / _DATA, data))
+        workers = max(1, min(_BUNDLE_FSYNC_THREADS, len(jobs)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for _ in pool.map(lambda job: _write_durable(*job), jobs):
+                pass
+        for folder, meta in zip(folders, metas):
+            (folder / _META).write_text(json.dumps(meta), encoding="utf-8")
+            for index in range(int(meta["chunk_count"])):
                 (folder / _CHUNKS / str(index)).write_bytes(b"")
             made.append(
                 {
-                    "upload_id": session["upload_id"],
-                    "filename": session["filename"],
-                    "size": session["size"],
+                    "upload_id": meta["upload_id"],
+                    "filename": meta["filename"],
+                    "size": meta["size"],
                 }
             )
     except BaseException:
-        for row in made:
-            discard_session(base, row["upload_id"], owner=owner)
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
         raise
     return made
 
@@ -256,32 +320,14 @@ def create_session(
     root = chunked_root(base)
     root.mkdir(parents=True, exist_ok=True)
     _maybe_sweep(base)
-    try:
-        free = shutil.disk_usage(root).free
-    except OSError:
-        free = None
-    if free is not None and total + DISK_HEADROOM_BYTES > free:
-        raise ChunkedUploadError(
-            "Not enough free space on the receipt disk for this file "
-            f"({total / (1024 * 1024):.0f} MB needed).",
-            code="disk_full",
-            status=507,
-        )
+    _check_free_space(root, total)
 
     upload_id = uuid.uuid4().hex
     folder = root / upload_id
     (folder / _CHUNKS).mkdir(parents=True)
     with (folder / _DATA).open("wb") as handle:
         handle.truncate(total)
-    meta = {
-        "upload_id": upload_id,
-        "filename": name,
-        "size": total,
-        "chunk_size": CHUNK_SIZE,
-        "chunk_count": chunk_count(total, CHUNK_SIZE),
-        "owner": owner,
-        "created_at": time.time(),
-    }
+    meta = _session_meta(upload_id, name, total, owner)
     (folder / _META).write_text(json.dumps(meta), encoding="utf-8")
     return {
         "upload_id": upload_id,
